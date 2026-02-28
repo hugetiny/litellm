@@ -312,6 +312,8 @@ class ProxyInitializationHelpers:
         """Helper function to determine the event loop type based on platform"""
         if sys.platform in ("win32", "cygwin", "cli"):
             return None  # Let uvicorn choose the default loop on Windows
+        if sys.version_info >= (3, 14):
+            return "asyncio"
         return "uvloop"
 
     @staticmethod

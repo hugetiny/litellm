@@ -3010,6 +3010,21 @@ def completion(  # type: ignore # noqa: PLR0915
                 custom_llm_provider=custom_llm_provider,
                 custom_prompt_dict=custom_prompt_dict,
             )
+        elif custom_llm_provider == "trae":
+            from litellm.llms.trae.chat import TraeChat
+            trae_chat_completion = TraeChat()
+            response = trae_chat_completion.completion(
+                model=model,
+                messages=messages,
+                model_response=model_response,
+                print_verbose=print_verbose,
+                api_key=api_key,
+                logging_obj=logging,
+                optional_params=optional_params,
+                litellm_params=litellm_params,
+                logger_fn=logger_fn,
+                headers=headers,
+            )
         elif custom_llm_provider == "huggingface":
             huggingface_key = (
                 api_key
