@@ -3175,6 +3175,7 @@ class LlmProviders(str, Enum):
     OVHCLOUD = "ovhcloud"
     LEMONADE = "lemonade"
     AMAZON_NOVA = "amazon_nova"
+    TRAE = "trae"
     A2A_AGENT = "a2a_agent"
     LANGGRAPH = "langgraph"
     MINIMAX = "minimax"

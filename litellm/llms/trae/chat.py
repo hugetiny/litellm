@@ -2,6 +2,8 @@
 import json
 import logging
 import asyncio
+import re
+import uuid
 from typing import Optional, Union, List, Dict, Any, AsyncIterator
 import httpx
 from ..base import BaseLLM
@@ -140,6 +142,201 @@ class TraeChat(BaseLLM):
             })
         return result
 
+    def _normalize_path(self, raw_path: str) -> str:
+        return raw_path.strip().strip("`\"' ").rstrip("。,.")
+
+    def _get_forced_tool_name(self, optional_params: Optional[dict]) -> Optional[str]:
+        if not optional_params:
+            return None
+        tool_choice = optional_params.get("tool_choice")
+        if isinstance(tool_choice, dict):
+            fn = tool_choice.get("function", {})
+            if isinstance(fn, dict):
+                name = fn.get("name")
+                if isinstance(name, str) and name:
+                    return name
+        if isinstance(tool_choice, str) and tool_choice not in ("auto", "none", "required"):
+            return tool_choice
+        return None
+
+    def _extract_user_hints(self, user_text: str) -> Dict[str, Any]:
+        hints: Dict[str, Any] = {}
+        if not user_text:
+            return hints
+
+        path_match = re.search(r"(/[^`\s\"']+)", user_text)
+        if path_match:
+            hints["path"] = self._normalize_path(path_match.group(1))
+
+        quoted = re.search(r"[`\"']([^`\"']+)[`\"']\s*写入", user_text)
+        if quoted:
+            hints["content"] = quoted.group(1)
+        else:
+            plain = re.search(r"把\s*([^\s]+)\s*写入", user_text)
+            if plain:
+                hints["content"] = plain.group(1).strip("`\"'")
+
+        search_match = re.search(r"(?:搜索|search)\s*([^\n]+)", user_text, flags=re.I)
+        if search_match:
+            hints["query"] = search_match.group(1).strip().rstrip("。")
+
+        return hints
+
+    def _coerce_tool_args(
+        self,
+        tool_name: str,
+        args: Dict[str, Any],
+        optional_params: Optional[dict],
+        user_text: str,
+    ) -> Dict[str, Any]:
+        coerced = dict(args) if isinstance(args, dict) else {}
+        user_hints = self._extract_user_hints(user_text)
+
+        if tool_name == "write_file":
+            if "content" not in coerced and "data" in coerced:
+                coerced["content"] = coerced["data"]
+            if "content" not in coerced and "text" in coerced:
+                coerced["content"] = coerced["text"]
+
+        if "path" in coerced and isinstance(coerced["path"], str):
+            coerced["path"] = self._normalize_path(coerced["path"])
+        if "path" not in coerced and "path" in user_hints:
+            coerced["path"] = user_hints["path"]
+        if "content" not in coerced and "content" in user_hints:
+            coerced["content"] = user_hints["content"]
+        if "query" not in coerced and "query" in user_hints:
+            coerced["query"] = user_hints["query"]
+
+        # keep only fields from declared schema when available
+        if optional_params:
+            for tool in optional_params.get("tools", []):
+                fn = tool.get("function", {}) if isinstance(tool, dict) else {}
+                if fn.get("name") == tool_name:
+                    props = (
+                        fn.get("parameters", {}).get("properties", {})
+                        if isinstance(fn.get("parameters"), dict)
+                        else {}
+                    )
+                    if isinstance(props, dict) and props:
+                        coerced = {k: v for k, v in coerced.items() if k in props}
+                    required = (
+                        fn.get("parameters", {}).get("required", [])
+                        if isinstance(fn.get("parameters"), dict)
+                        else []
+                    )
+                    for r in required if isinstance(required, list) else []:
+                        if r not in coerced and r in user_hints:
+                            coerced[r] = user_hints[r]
+                    break
+
+        return coerced
+
+    def _extract_tool_call_from_text(
+        self, text: str, optional_params: Optional[dict], user_text: str
+    ) -> Optional[Dict[str, Any]]:
+        if not text or not optional_params:
+            return None
+        tools = optional_params.get("tools") or []
+        if not tools:
+            return None
+
+        tool_names = {
+            t.get("function", {}).get("name")
+            for t in tools
+            if isinstance(t, dict)
+        }
+        tool_names = {n for n in tool_names if n}
+        if not tool_names:
+            return None
+
+        forced_tool = self._get_forced_tool_name(optional_params)
+
+        def _build_call(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+            final_name = forced_tool or name
+            final_args = self._coerce_tool_args(
+                tool_name=final_name,
+                args=args,
+                optional_params=optional_params,
+                user_text=user_text,
+            )
+            return {
+                "id": f"call_{uuid.uuid4().hex[:12]}",
+                "type": "function",
+                "function": {
+                    "name": final_name,
+                    "arguments": json.dumps(final_args, ensure_ascii=False),
+                },
+            }
+
+        # Case 1: fenced json {"name":"...","arguments":"{...}"}
+        fenced = re.search(r"```json\s*(\{.*?\})\s*```", text, flags=re.S)
+        if fenced:
+            try:
+                parsed = json.loads(fenced.group(1))
+                name = parsed.get("name")
+                raw_args = parsed.get("arguments", "{}")
+                if isinstance(raw_args, str):
+                    args = json.loads(raw_args)
+                else:
+                    args = raw_args if isinstance(raw_args, dict) else {}
+                if name in tool_names:
+                    return _build_call(name, args)
+            except Exception:
+                pass
+
+        # Case 2: XML invoke format
+        # <invoke name="read_file"><arg name="path">/tmp/a</arg></invoke>
+        invoke = re.search(r'<invoke\s+name="([^"]+)">(.*?)</invoke>', text, flags=re.S)
+        if invoke:
+            name = invoke.group(1).strip()
+            if name in tool_names:
+                args: Dict[str, Any] = {}
+                for m in re.finditer(
+                    r'<arg\s+name="([^"]+)">(.*?)</arg>', invoke.group(2), flags=re.S
+                ):
+                    args[m.group(1).strip()] = m.group(2).strip()
+                return _build_call(name, args)
+
+        # Case 3: tag format
+        # <tool>web_search</tool><query>LiteLLM</query>
+        tool_tag = re.search(r"<tool>\s*([^<]+)\s*</tool>", text, flags=re.S)
+        if tool_tag:
+            name = tool_tag.group(1).strip()
+            if name in tool_names:
+                args: Dict[str, Any] = {}
+                query_tag = re.search(r"<query>\s*(.*?)\s*</query>", text, flags=re.S)
+                if query_tag:
+                    args["query"] = query_tag.group(1).strip()
+                return _build_call(name, args)
+
+        # Case 4: heuristic parse from natural language text
+        if "read_file" in tool_names and ("read_file" in text or "读取" in text):
+            m = re.search(r"(/[^`\"\\s]+)", text)
+            if m:
+                return _build_call("read_file", {"path": m.group(1).strip()})
+
+        if "write_file" in tool_names and ("write_file" in text or "写入" in text):
+            p = re.search(r"写入\s*[`\"]?([^`\"\s]+)[`\"]?", text)
+            c = re.search(r"[`\"]([^`\"]+)[`\"]\s*写入", text)
+            args: Dict[str, Any] = {}
+            if p:
+                args["path"] = p.group(1).strip()
+            if c:
+                args["content"] = c.group(1).strip()
+            if args:
+                return _build_call("write_file", args)
+
+        if "web_search" in tool_names and ("web_search" in text or "搜索" in text):
+            q = re.search(r"(?:搜索|search)\s*([A-Za-z0-9_\-\.]+)", text)
+            if q:
+                return _build_call("web_search", {"query": q.group(1).strip()})
+
+        # Case 5: forced tool fallback from user hints
+        if forced_tool and forced_tool in tool_names:
+            return _build_call(forced_tool, {})
+
+        return None
+
     def completion(self, *args, **kwargs):
         from litellm.litellm_core_utils.asyncify import run_async_function
         return run_async_function(self.acompletion, *args, **kwargs)
@@ -264,7 +461,21 @@ class TraeChat(BaseLLM):
                 usage = chunk.usage
 
         # Construct final response
-        message = Message(content=full_content, role="assistant")
+        user_text = ""
+        if messages and len(messages) > 0:
+            last_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
+            if last_user is not None:
+                c = last_user.get("content", "")
+                if isinstance(c, str):
+                    user_text = c
+        extracted_tool_call = self._extract_tool_call_from_text(
+            full_content, optional_params, user_text
+        )
+        if extracted_tool_call is not None:
+            message = Message(content=None, role="assistant", tool_calls=[extracted_tool_call])
+            finish_reason = "tool_calls"
+        else:
+            message = Message(content=full_content, role="assistant")
         choice = Choices(finish_reason=finish_reason, index=0, message=message)
         model_response.choices = [choice]
         if usage:
