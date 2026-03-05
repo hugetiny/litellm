@@ -295,6 +295,7 @@ LLM_CONFIG_NAMES = (
     "GigaChatEmbeddingConfig",
     "DashScopeChatConfig",
     "MoonshotChatConfig",
+    "KimiCodingChatConfig",
     "DockerModelRunnerChatConfig",
     "V0ChatConfig",
     "OCIChatConfig",
@@ -309,6 +310,8 @@ LLM_CONFIG_NAMES = (
     "LemonadeChatConfig",
     "SnowflakeEmbeddingConfig",
     "AmazonNovaChatConfig",
+    "TraeChatConfig",
+    "TraeResponsesAPIConfig",
 )
 
 # Types that support lazy loading via _lazy_import_types
@@ -1098,6 +1101,7 @@ _LLM_CONFIGS_IMPORT_MAP = {
         "DashScopeChatConfig",
     ),
     "MoonshotChatConfig": (".llms.moonshot.chat.transformation", "MoonshotChatConfig"),
+    "KimiCodingChatConfig": (".llms.kimi_coding.chat.transformation", "KimiCodingChatConfig"),
     "DockerModelRunnerChatConfig": (
         ".llms.docker_model_runner.chat.transformation",
         "DockerModelRunnerChatConfig",
@@ -1132,6 +1136,14 @@ _LLM_CONFIGS_IMPORT_MAP = {
     "AmazonNovaChatConfig": (
         ".llms.amazon_nova.chat.transformation",
         "AmazonNovaChatConfig",
+    ),
+    "TraeChatConfig": (
+        ".llms.trae.chat.transformation",
+        "TraeChatConfig",
+    ),
+    "TraeResponsesAPIConfig": (
+        ".llms.trae.responses.transformation",
+        "TraeResponsesAPIConfig",
     ),
 }
 

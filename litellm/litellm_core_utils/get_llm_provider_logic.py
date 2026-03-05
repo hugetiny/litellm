@@ -271,6 +271,9 @@ def get_llm_provider(  # noqa: PLR0915
                     elif endpoint == "api.moonshot.ai/v1":
                         custom_llm_provider = "moonshot"
                         dynamic_api_key = get_secret_str("MOONSHOT_API_KEY")
+                    elif endpoint == "api.kimi.com/coding/v1":
+                        custom_llm_provider = "kimi_coding"
+                        dynamic_api_key = litellm.KimiCodingChatConfig()._get_openai_compatible_provider_info(None, None)[1]
                     elif endpoint == "api.minimax.io/anthropic" or endpoint == "api.minimaxi.com/anthropic":
                         custom_llm_provider = "minimax"
                         dynamic_api_key = get_secret_str("MINIMAX_API_KEY")
@@ -828,6 +831,13 @@ def _get_openai_compatible_provider_info(  # noqa: PLR0915
             api_base,
             dynamic_api_key,
         ) = litellm.MoonshotChatConfig()._get_openai_compatible_provider_info(
+            api_base, api_key
+        )
+    elif custom_llm_provider == "kimi_coding":
+        (
+            api_base,
+            dynamic_api_key,
+        ) = litellm.KimiCodingChatConfig()._get_openai_compatible_provider_info(
             api_base, api_key
         )
     # publicai is now handled by JSON config (see litellm/llms/openai_like/providers.json)

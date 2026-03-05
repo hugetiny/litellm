@@ -1507,6 +1507,9 @@ if TYPE_CHECKING:
     from .llms.zai.chat.transformation import ZAIChatConfig as ZAIChatConfig
     from .llms.aiml.chat.transformation import AIMLChatConfig as AIMLChatConfig
     from .llms.volcengine.chat.transformation import VolcEngineChatConfig as VolcEngineChatConfig, VolcEngineChatConfig as VolcEngineConfig
+    from .llms.volcengine.responses.transformation import VolcEngineResponsesAPIConfig as VolcEngineResponsesAPIConfig
+    from .llms.trae.chat.transformation import TraeChatConfig as TraeChatConfig
+    from .llms.trae.responses.transformation import TraeResponsesAPIConfig as TraeResponsesAPIConfig
     from .llms.codestral.completion.transformation import CodestralTextCompletionConfig as CodestralTextCompletionConfig
     from .llms.azure.azure import AzureOpenAIAssistantsAPIConfig as AzureOpenAIAssistantsAPIConfig
     from .llms.heroku.chat.transformation import HerokuChatConfig as HerokuChatConfig
@@ -1527,6 +1530,7 @@ if TYPE_CHECKING:
     from .llms.wandb.chat.transformation import WandbConfig as WandbConfig
     from .llms.dashscope.chat.transformation import DashScopeChatConfig as DashScopeChatConfig
     from .llms.moonshot.chat.transformation import MoonshotChatConfig as MoonshotChatConfig
+    from .llms.kimi_coding.chat.transformation import KimiCodingChatConfig as KimiCodingChatConfig
     from .llms.docker_model_runner.chat.transformation import DockerModelRunnerChatConfig as DockerModelRunnerChatConfig
     from .llms.v0.chat.transformation import V0ChatConfig as V0ChatConfig
     from .llms.oci.chat.transformation import OCIChatConfig as OCIChatConfig

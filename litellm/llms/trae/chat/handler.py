@@ -6,7 +6,7 @@ import re
 import uuid
 from typing import Optional, Union, List, Dict, Any, AsyncIterator
 import httpx
-from ..base import BaseLLM
+from ...base import BaseLLM
 from litellm.utils import ModelResponse, Choices, Message, Usage, CustomStreamWrapper
 
 logger = logging.getLogger("litellm.llms.trae.chat")
