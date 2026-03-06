@@ -27,7 +27,7 @@ class TraeChat(BaseLLM):
     def __init__(self) -> None:
         # print("DEBUG: TraeChat initialized")
         super().__init__()
-        from .auth import CredentialsManager
+        from ..auth import CredentialsManager
         self.credentials_manager = CredentialsManager.get_instance()
         self._v2_model_cache: Dict[str, Dict[str, str]] = {}
         self._v2_cache_lock = asyncio.Lock()

@@ -311,6 +311,7 @@ LLM_CONFIG_NAMES = (
     "SnowflakeEmbeddingConfig",
     "AmazonNovaChatConfig",
     "TraeChatConfig",
+    "TraeMessagesConfig",
     "TraeResponsesAPIConfig",
 )
 
@@ -1140,6 +1141,10 @@ _LLM_CONFIGS_IMPORT_MAP = {
     "TraeChatConfig": (
         ".llms.trae.chat.transformation",
         "TraeChatConfig",
+    ),
+    "TraeMessagesConfig": (
+        ".llms.trae.messages.transformation",
+        "TraeMessagesConfig",
     ),
     "TraeResponsesAPIConfig": (
         ".llms.trae.responses.transformation",

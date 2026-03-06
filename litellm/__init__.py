@@ -1509,6 +1509,7 @@ if TYPE_CHECKING:
     from .llms.volcengine.chat.transformation import VolcEngineChatConfig as VolcEngineChatConfig, VolcEngineChatConfig as VolcEngineConfig
     from .llms.volcengine.responses.transformation import VolcEngineResponsesAPIConfig as VolcEngineResponsesAPIConfig
     from .llms.trae.chat.transformation import TraeChatConfig as TraeChatConfig
+    from .llms.trae.messages.transformation import TraeMessagesConfig as TraeMessagesConfig
     from .llms.trae.responses.transformation import TraeResponsesAPIConfig as TraeResponsesAPIConfig
     from .llms.codestral.completion.transformation import CodestralTextCompletionConfig as CodestralTextCompletionConfig
     from .llms.azure.azure import AzureOpenAIAssistantsAPIConfig as AzureOpenAIAssistantsAPIConfig
