@@ -339,7 +339,85 @@ class TraeChat(BaseLLM):
 
     def completion(self, *args, **kwargs):
         from litellm.litellm_core_utils.asyncify import run_async_function
-        return run_async_function(self.acompletion, *args, **kwargs)
+        optional_params = kwargs.get('optional_params', {})
+        is_stream = optional_params.get('stream', False) if optional_params else False
+
+        if is_stream:
+            # For streaming, we need to handle the async generator specially
+            # Run acompletion in an event loop and yield from the result synchronously
+            import concurrent.futures
+
+            def run_async_stream():
+                """Run acompletion in a new event loop and return the stream wrapper."""
+                new_loop = asyncio.new_event_loop()
+                try:
+                    asyncio.set_event_loop(new_loop)
+                    result = new_loop.run_until_complete(self.acompletion(*args, **kwargs))
+                    return result
+                finally:
+                    new_loop.close()
+                    asyncio.set_event_loop(None)
+
+            # Run in a separate thread to avoid blocking
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(run_async_stream)
+                stream_wrapper = future.result()
+
+            # Return a synchronous wrapper that consumes the async stream
+            return self._wrap_async_stream(stream_wrapper)
+        else:
+            return run_async_function(self.acompletion, *args, **kwargs)
+
+    def _wrap_async_stream(self, stream_wrapper):
+        """Convert an async CustomStreamWrapper to a synchronous one."""
+        import concurrent.futures
+        import queue
+        import threading
+
+        result_queue = queue.Queue()
+        exception_queue = queue.Queue()
+
+        def consume_stream():
+            """Consume the async stream in a separate thread."""
+            async def async_consume():
+                try:
+                    async for chunk in stream_wrapper:
+                        result_queue.put(chunk)
+                except Exception as e:
+                    exception_queue.put(e)
+                finally:
+                    result_queue.put(None)  # Sentinel
+
+            loop = asyncio.new_event_loop()
+            try:
+                asyncio.set_event_loop(loop)
+                loop.run_until_complete(async_consume())
+            finally:
+                loop.close()
+
+        # Start consumer thread
+        consumer_thread = threading.Thread(target=consume_stream)
+        consumer_thread.daemon = True
+        consumer_thread.start()
+
+        # Synchronous generator
+        def sync_generator():
+            while True:
+                chunk = result_queue.get()
+                if chunk is None:
+                    break
+                yield chunk
+            # Check for exceptions
+            if not exception_queue.empty():
+                raise exception_queue.get()
+
+        # Create a new CustomStreamWrapper with the sync generator
+        return CustomStreamWrapper(
+            completion_stream=sync_generator(),
+            model=stream_wrapper.model,
+            custom_llm_provider=stream_wrapper.custom_llm_provider,
+            logging_obj=stream_wrapper.logging_obj,
+        )
 
     async def acompletion(
         self,
