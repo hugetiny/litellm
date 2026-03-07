@@ -3177,6 +3177,7 @@ class LlmProviders(str, Enum):
     LEMONADE = "lemonade"
     AMAZON_NOVA = "amazon_nova"
     TRAE = "trae"
+    TRAE_INTL = "trae_intl"
     A2A_AGENT = "a2a_agent"
     LANGGRAPH = "langgraph"
     MINIMAX = "minimax"

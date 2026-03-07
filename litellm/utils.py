@@ -7974,6 +7974,7 @@ class ProviderConfigManager:
             LlmProviders.OVHCLOUD: (lambda: litellm.OVHCloudChatConfig(), False),
             LlmProviders.AMAZON_NOVA: (lambda: litellm.AmazonNovaChatConfig(), False),
             LlmProviders.TRAE: (lambda: litellm.TraeChatConfig(), False),
+            LlmProviders.TRAE_INTL: (lambda: litellm.TraeChatConfig(), False),
             LlmProviders.LANGGRAPH: (
                 lambda: ProviderConfigManager._get_langgraph_config(),
                 False,
@@ -8242,6 +8243,12 @@ class ProviderConfigManager:
             )
 
             return TraeMessagesConfig()
+        elif litellm.LlmProviders.TRAE_INTL == provider:
+            from litellm.llms.trae.messages.transformation import (
+                TraeMessagesConfig,
+            )
+
+            return TraeMessagesConfig()
         return None
 
     @staticmethod
@@ -8330,6 +8337,8 @@ class ProviderConfigManager:
                 return litellm.DatabricksResponsesAPIConfig()
             return None
         elif litellm.LlmProviders.TRAE == provider:
+            return litellm.TraeResponsesAPIConfig()
+        elif litellm.LlmProviders.TRAE_INTL == provider:
             return litellm.TraeResponsesAPIConfig()
         return None
 

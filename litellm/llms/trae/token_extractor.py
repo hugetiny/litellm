@@ -58,25 +58,75 @@ class TraeCredentials:
     app_id: str = "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8"
 
 
-def get_macos_storage_paths() -> dict[str, Path]:
+def get_macos_storage_paths(app_type: str = "auto") -> dict[str, Path]:
     """
     Get macOS-specific storage file paths for Trae.
+
+    Args:
+        app_type: "cn" for Trae CN, "intl" for Trae International, "auto" to auto-detect
 
     Returns:
         dict mapping storage type to file path
     """
-    # Check for Trae CN first
     base_cn = Path.home() / "Library" / "Application Support" / "Trae CN"
-    base_global = Path.home() / "Library" / "Application Support" / "Trae"
-    
-    base = base_cn if base_cn.exists() else base_global
-    
+    base_intl = Path.home() / "Library" / "Application Support" / "Trae"
+
+    if app_type == "cn":
+        base = base_cn
+        app_bundle = Path("/Applications/Trae CN.app")
+    elif app_type == "intl":
+        base = base_intl
+        app_bundle = Path("/Applications/Trae.app")
+    else:  # auto
+        # Prefer CN if both exist
+        if base_cn.exists():
+            base = base_cn
+            app_bundle = Path("/Applications/Trae CN.app")
+        else:
+            base = base_intl
+            app_bundle = Path("/Applications/Trae.app")
+
     return {
         "storage": base / "User" / "globalStorage" / "storage.json",
         "machineid": base / "machineid",
         "local_env": base / "ModularData" / "ckg_server" / "local_env.json",
-        "app_bundle": Path("/Applications/Trae.app"),
+        "app_bundle": app_bundle,
+        "app_type": app_type if app_type != "auto" else ("cn" if base_cn.exists() else "intl"),
     }
+
+
+def get_all_trae_apps() -> list[dict[str, Path]]:
+    """
+    Get storage paths for all installed Trae apps.
+
+    Returns:
+        List of dicts for each installed Trae app
+    """
+    apps = []
+
+    # Check Trae CN
+    base_cn = Path.home() / "Library" / "Application Support" / "Trae CN"
+    if base_cn.exists():
+        apps.append({
+            "storage": base_cn / "User" / "globalStorage" / "storage.json",
+            "machineid": base_cn / "machineid",
+            "local_env": base_cn / "ModularData" / "ckg_server" / "local_env.json",
+            "app_bundle": Path("/Applications/Trae CN.app"),
+            "app_type": "cn",
+        })
+
+    # Check Trae International
+    base_intl = Path.home() / "Library" / "Application Support" / "Trae"
+    if base_intl.exists():
+        apps.append({
+            "storage": base_intl / "User" / "globalStorage" / "storage.json",
+            "machineid": base_intl / "machineid",
+            "local_env": base_intl / "ModularData" / "ckg_server" / "local_env.json",
+            "app_bundle": Path("/Applications/Trae.app"),
+            "app_type": "intl",
+        })
+
+    return apps
 
 
 def _run_command(cmd: list[str], default: str = "") -> str:
@@ -274,7 +324,7 @@ def _parse_datetime(dt_str: str) -> datetime:
     return datetime.fromisoformat(dt_str)
 
 
-def extract_credentials() -> TraeCredentials:
+def extract_credentials(app_type: str = "auto") -> TraeCredentials:
     """
     Extract all credentials from Trae local storage.
 
@@ -284,6 +334,9 @@ def extract_credentials() -> TraeCredentials:
     - Device ID from local_env.json
     - System information (OS, CPU, device type)
     - IDE version from app bundle
+
+    Args:
+        app_type: "cn" for Trae CN, "intl" for Trae International, "auto" to auto-detect
 
     Returns:
         TraeCredentials with all extracted information
@@ -298,7 +351,7 @@ def extract_credentials() -> TraeCredentials:
             f"Unsupported platform: {platform.system()}. Only macOS is supported."
         )
 
-    paths = get_macos_storage_paths()
+    paths = get_macos_storage_paths(app_type)
 
     # 1. Check if Trae is installed
     if not paths["app_bundle"].exists():

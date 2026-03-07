@@ -31,22 +31,23 @@ logger = logging.getLogger(__name__)
 
 class CredentialsManager:
     """
-    Singleton credential manager with thread-safe token access.
+    Credential manager with thread-safe token access.
 
     This class integrates token extraction from local Trae storage
     and background refresh to keep tokens valid.
 
     Usage:
-        manager = CredentialsManager.get_instance()
+        manager = CredentialsManager.get_instance("cn")  # or "intl"
         manager.initialize()
         headers = manager.get_headers()
     """
 
-    _instance: ClassVar[Optional["CredentialsManager"]] = None
+    _instances: ClassVar[dict[str, "CredentialsManager"]] = {}
     _instance_lock: ClassVar[threading.Lock] = threading.Lock()
 
-    def __init__(self) -> None:
+    def __init__(self, app_type: str = "auto") -> None:
         """Initialize the manager (use get_instance() instead)."""
+        self._app_type = app_type
         self._credentials: Optional[TraeCredentials] = None
         self._credentials_lock = threading.Lock()
         self._refresh_task: Optional[asyncio.Task] = None
@@ -54,27 +55,41 @@ class CredentialsManager:
         self._initialized = False
 
     @classmethod
-    def get_instance(cls) -> "CredentialsManager":
+    def get_instance(cls, app_type: str = "auto") -> "CredentialsManager":
         """
-        Get or create the singleton instance.
+        Get or create a CredentialsManager instance for the specified app type.
+
+        Args:
+            app_type: "cn" for Trae CN, "intl" for Trae International, "auto" to auto-detect
 
         Returns:
-            The singleton CredentialsManager instance
+            The CredentialsManager instance for the specified app type
         """
-        if cls._instance is None:
+        key = app_type
+        if key not in cls._instances:
             with cls._instance_lock:
-                if cls._instance is None:
-                    cls._instance = cls()
-        return cls._instance
+                if key not in cls._instances:
+                    cls._instances[key] = cls(app_type)
+        return cls._instances[key]
 
     @classmethod
-    def reset_instance(cls) -> None:
-        """Reset the singleton instance (mainly for testing)."""
+    def reset_instance(cls, app_type: Optional[str] = None) -> None:
+        """
+        Reset the CredentialsManager instance(s).
+
+        Args:
+            app_type: Specific app type to reset, or None to reset all
+        """
         with cls._instance_lock:
-            if cls._instance is not None:
-                cls._instance._initialized = False
-                cls._instance._credentials = None
-            cls._instance = None
+            if app_type is None:
+                for manager in cls._instances.values():
+                    manager._initialized = False
+                    manager._credentials = None
+                cls._instances.clear()
+            elif app_type in cls._instances:
+                cls._instances[app_type]._initialized = False
+                cls._instances[app_type]._credentials = None
+                del cls._instances[app_type]
 
     def initialize(
         self,
@@ -96,8 +111,8 @@ class CredentialsManager:
             # logger.warning("CredentialsManager already initialized")
             return
 
-        # Extract credentials from local storage
-        self._credentials = extract_credentials()
+        # Extract credentials from local storage for the specified app type
+        self._credentials = extract_credentials(self._app_type)
 
         # Apply individual .env overrides
         if env_overrides:

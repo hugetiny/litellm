@@ -24,11 +24,17 @@ def get_trae_api_base(host: Optional[str]) -> str:
     return TRAE_API_BASE
 
 class TraeChat(BaseLLM):
-    def __init__(self) -> None:
-        # print("DEBUG: TraeChat initialized")
+    def __init__(self, app_type: str = "auto") -> None:
+        """
+        Initialize TraeChat handler.
+
+        Args:
+            app_type: "cn" for Trae CN (国内版), "intl" for Trae International, "auto" to auto-detect
+        """
         super().__init__()
         from ..auth import CredentialsManager
-        self.credentials_manager = CredentialsManager.get_instance()
+        self.credentials_manager = CredentialsManager.get_instance(app_type)
+        self._app_type = app_type
         self._v2_model_cache: Dict[str, Dict[str, str]] = {}
         self._v2_cache_lock = asyncio.Lock()
         self._cache_initialized = False
@@ -519,11 +525,24 @@ Remember: When you need to take action, output ONLY the XML format shown above."
         
         converted_messages = self._convert_messages(messages, optional_params.get("tools") if optional_params else None)
         
-        # Strip trae/ prefix if present
+        # Strip trae/ or trae_intl/ prefix if present
         model_name = model
         if model.startswith("trae/"):
             model_name = model.split("/", 1)[1]
-        
+        elif model.startswith("trae_intl/"):
+            model_name = model.split("/", 1)[1]
+
+        # Model name mapping for Trae International
+        # Map common names to Trae's internal model names
+        model_name_map = {
+            "gemini-3-flash": "gemini-2.0-flash",
+            "gemini-3-pro": "gemini-2.0-pro",
+            "gpt-5.2-codex": "claude-3-5-sonnet",
+        }
+
+        # Apply mapping if the model is in the map
+        trae_model_name = model_name_map.get(model_name, model_name)
+
         v2_entry = self._v2_model_cache.get(model_name)
         
         # print(f"DEBUG: Checking V2 cache for {model_name}. Cache size: {len(self._v2_model_cache)}. Found: {v2_entry is not None}")
@@ -579,8 +598,9 @@ Remember: When you need to take action, output ONLY the XML format shown above."
             # Fallback to V1
             endpoint = "/api/ide/v1/llm_raw_chat"
             url = f"{api_base}{endpoint}"
+            # Use mapped model name for Trae API
             payload = {
-                "model_name": model_name,
+                "model_name": trae_model_name,
                 "messages": converted_messages,
                 "stream": True, # Always stream
             }
