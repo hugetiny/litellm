@@ -111,11 +111,91 @@ class TraeChat(BaseLLM):
             logger.error(f"Error fetching config for {config_name}: {e}")
             return {}
 
-    def _convert_messages(self, messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    def _build_tool_system_prompt(self, tools: List[Dict[str, Any]]) -> str:
+        """Build system prompt to enable tool calling for Trae models."""
+        if not tools:
+            return ""
+
+        tool_descriptions = []
+        for tool in tools:
+            if isinstance(tool, dict) and "function" in tool:
+                fn = tool["function"]
+                name = fn.get("name", "unknown")
+                desc = fn.get("description", "")
+                params = fn.get("parameters", {})
+
+                # Build parameter description
+                param_desc = ""
+                if isinstance(params, dict) and "properties" in params:
+                    props = params["properties"]
+                    param_list = []
+                    for param_name, param_info in props.items():
+                        param_type = param_info.get("type", "string") if isinstance(param_info, dict) else "string"
+                        param_list.append(f"{param_name} ({param_type})")
+                    if param_list:
+                        param_desc = ", ".join(param_list)
+
+                tool_desc = f"- {name}"
+                if desc:
+                    tool_desc += f": {desc}"
+                if param_desc:
+                    tool_desc += f". Parameters: {param_desc}"
+                tool_descriptions.append(tool_desc)
+
+        if not tool_descriptions:
+            return ""
+
+        prompt = """You are an AI assistant with tool calling capabilities. When you need to perform actions like reading files, running commands, searching the web, or other operations, use the following XML format:
+
+<tool>tool_name</tool>
+<parameter1>value1</parameter1>
+<parameter2>value2</parameter2>
+
+Available tools:
+"""
+        prompt += "\n".join(tool_descriptions)
+        prompt += """
+
+Important:
+- Use the exact tool name from the list above
+- Include all required parameters
+- Do not add extra text when using tools, just the XML format
+- Only use tools when necessary
+
+Example:
+<tool>bash</tool>
+<command>ls -la</command>
+
+Remember: When you need to take action, output ONLY the XML format shown above."""
+
+        return prompt
+
+    def _convert_messages(self, messages: List[Dict[str, Any]], tools: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
         # Convert standard OpenAI messages to Trae format
         # Trae expects content to be a list of dicts for some reason, or at least supports it
-        
+
         result: List[Dict[str, Any]] = []
+
+        # Add tool system prompt if tools are provided
+        if tools:
+            tool_prompt = self._build_tool_system_prompt(tools)
+            if tool_prompt:
+                # Check if there's already a system message
+                has_system = any(msg.get("role") == "system" for msg in messages)
+                if has_system:
+                    # Prepend to existing system message
+                    for msg in messages:
+                        if msg.get("role") == "system":
+                            content = msg.get("content", "")
+                            msg["content"] = tool_prompt + "\n\n" + content
+                            break
+                else:
+                    # Insert system message at the beginning
+                    result.append({
+                        "role": "system",
+                        "content": [{"type": "text", "text": tool_prompt}]
+                    })
+
         for msg in messages:
             role = msg.get("role", "user")
             content = msg.get("content", "")
@@ -437,7 +517,7 @@ class TraeChat(BaseLLM):
         credentials = await self.credentials_manager.ensure_valid_credentials()
         api_base = self._get_api_base(credentials)
         
-        converted_messages = self._convert_messages(messages)
+        converted_messages = self._convert_messages(messages, optional_params.get("tools") if optional_params else None)
         
         # Strip trae/ prefix if present
         model_name = model
@@ -472,6 +552,8 @@ class TraeChat(BaseLLM):
              req_headers = self.credentials_manager.get_headers(endpoint_path=endpoint)
              req_headers["Authorization"] = f"Bearer {credentials.ide_token}"
 
+        # Use optional_params from acompletion parameter
+
         if v2_entry:
             url = f"{api_base}{endpoint}"
             encrypted_model_params = v2_entry["encrypted_model_params"]
@@ -502,6 +584,10 @@ class TraeChat(BaseLLM):
                 "messages": converted_messages,
                 "stream": True, # Always stream
             }
+
+        # Note: Trae API doesn't accept tools in the payload (causes 400 error)
+        # Tools are handled via system prompt injection in _convert_messages
+        # and tool calls are extracted from model's XML response
             
         # Add per-request headers
         per_req_headers = self.credentials_manager.get_per_request_headers(endpoint)
