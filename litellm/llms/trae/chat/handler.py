@@ -602,9 +602,21 @@ Remember: When you need to take action, output ONLY the XML format shown above."
         if v2_entry:
             req_headers["x-ide-function"] = "chat_v3"
 
+        # Extract user text for tool call detection
+        user_text = ""
+        if messages and len(messages) > 0:
+            last_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
+            if last_user is not None:
+                c = last_user.get("content", "")
+                if isinstance(c, str):
+                    user_text = c
+
         logger.debug(f"Sending payload to {url}: {json.dumps(payload)}")
-        stream_wrapper = await self._streaming_request(url, req_headers, payload, model_response, logging_obj)
-        
+        stream_wrapper = await self._streaming_request(
+            url, req_headers, payload, model_response, logging_obj,
+            optional_params=optional_params, user_text=user_text
+        )
+
         if optional_params.get("stream", False):
             return stream_wrapper
         
@@ -624,14 +636,7 @@ Remember: When you need to take action, output ONLY the XML format shown above."
             if hasattr(chunk, "usage") and chunk.usage:
                 usage = chunk.usage
 
-        # Construct final response
-        user_text = ""
-        if messages and len(messages) > 0:
-            last_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
-            if last_user is not None:
-                c = last_user.get("content", "")
-                if isinstance(c, str):
-                    user_text = c
+        # Construct final response (user_text already computed above)
         extracted_tool_call = self._extract_tool_call_from_text(
             full_content, optional_params, user_text
         )
@@ -654,7 +659,12 @@ Remember: When you need to take action, output ONLY the XML format shown above."
         payload: Dict[str, Any],
         model_response: ModelResponse,
         logging_obj: Any,
+        optional_params: Optional[dict] = None,
+        user_text: str = "",
     ) -> CustomStreamWrapper:
+        # Track accumulated content for tool call detection in streaming mode
+        accumulated_content = []
+
         async def generator():
             async with httpx.AsyncClient(timeout=60.0) as client:
                 async with client.stream("POST", url, json=payload, headers=headers) as response:
@@ -666,7 +676,7 @@ Remember: When you need to take action, output ONLY the XML format shown above."
                         except:
                             error_msg = ""
                         raise Exception(f"Trae API error: {response.status_code} - {error_msg}")
-                    
+
                     event = None
                     async for line in response.aiter_lines():
                         if not line:
@@ -677,23 +687,74 @@ Remember: When you need to take action, output ONLY the XML format shown above."
                         if line.startswith("data: "):
                             data_str = line[6:]
                             if data_str == "[DONE]":
+                                # Check for tool calls in accumulated content
+                                if optional_params and accumulated_content:
+                                    full_content = "".join(accumulated_content)
+                                    extracted_tool = self._extract_tool_call_from_text(
+                                        full_content, optional_params, user_text
+                                    )
+                                    if extracted_tool:
+                                        # Return final chunk with tool_calls
+                                        yield ModelResponse(
+                                            id="chatcmpl-trae",
+                                            object="chat.completion.chunk",
+                                            created=0,
+                                            model=model_response.model,
+                                            choices=[{
+                                                "index": 0,
+                                                "delta": {
+                                                    "tool_calls": [extracted_tool]
+                                                },
+                                                "finish_reason": "tool_calls"
+                                            }],
+                                            stream=True
+                                        )
+                                        yield model_response
+                                        break
                                 yield model_response
                                 break
-                            
+
                             try:
                                 data = json.loads(data_str)
-                                
+
                                 # Check for error in data
                                 if isinstance(data, dict) and data.get("code") and data.get("code") != 0:
                                      logger.error(f"Trae API returned error data: {data}")
                                      pass
 
+                                # Check if this is a finish chunk
+                                is_finish = event == "finish" or "finish_reason" in data
+
+                                # Accumulate content for tool call detection
+                                content = data.get("response", "")
+                                if content:
+                                    accumulated_content.append(content)
+
+                                # If this is a finish chunk, check for tool calls
+                                if is_finish and optional_params and accumulated_content:
+                                    full_content = "".join(accumulated_content)
+                                    extracted_tool = self._extract_tool_call_from_text(
+                                        full_content, optional_params, user_text
+                                    )
+                                    if extracted_tool:
+                                        # Return chunk with tool_calls instead of normal finish
+                                        yield ModelResponse(
+                                            id="chatcmpl-trae",
+                                            object="chat.completion.chunk",
+                                            created=0,
+                                            model=model_response.model,
+                                            choices=[{
+                                                "index": 0,
+                                                "delta": {
+                                                    "tool_calls": [extracted_tool]
+                                                },
+                                                "finish_reason": "tool_calls"
+                                            }],
+                                            stream=True
+                                        )
+                                        continue  # Skip the normal finish chunk
+
                                 chunk = self._convert_chunk(data, model_response, event)
-                                
-                                # Skip chunks without choices (unless it's usage chunk)
-                                # if "choices" not in chunk:
-                                #     continue
-                                    
                                 yield chunk
                             except json.JSONDecodeError:
                                 continue
