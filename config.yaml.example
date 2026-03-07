@@ -1,0 +1,16 @@
+model_list:
+  - model_name: glm-5
+    litellm_params:
+      model: trae/glm-5
+  - model_name: trae/glm-5
+    litellm_params:
+      model: trae/glm-5
+  - model_name: trae/kimi-k2.5
+    litellm_params:
+      model: trae/kimi-k2.5
+general_settings:
+  master_key: "admin"
+litellm_settings:
+  ui_username: "admin"
+  ui_password: "admin"
+  drop_params: true
