@@ -1,0 +1,1257 @@
+"""
+Translate from OpenAI's `/v1/chat/completions` to Sider.ai's completion API.
+
+Sider.ai provides access to multiple LLMs (GPT, Claude, Gemini, etc.) through
+a single unified API endpoint. This provider transforms OpenAI-format requests
+into Sider's native format and converts responses back to OpenAI format.
+"""
+import json
+import re
+import uuid
+from contextvars import ContextVar
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
+
+import httpx
+
+import litellm
+from litellm._logging import verbose_logger
+from litellm.llms.base_llm.base_model_iterator import BaseModelResponseIterator
+from litellm.llms.base_llm.chat.transformation import BaseConfig, BaseLLMException
+from litellm.secret_managers.main import get_secret_str
+from litellm.types.llms.openai import (
+    AllMessageValues,
+    ChatCompletionToolCallChunk,
+    ChatCompletionToolCallFunctionChunk,
+)
+from litellm.types.utils import (
+    GenericStreamingChunk,
+    ModelResponse,
+    ModelResponseStream,
+    Usage,
+)
+from litellm.utils import ModelResponse as LiteLLMModelResponse
+
+from ..common_utils import SiderError, build_sider_headers, estimate_tokens
+
+# Tool call emulation tags — Claude naturally understands this XML-ish format
+TOOL_CALL_OPEN = "<tool_call>"
+TOOL_CALL_CLOSE = "</tool_call>"
+
+# Sider API configuration
+SIDER_API_BASE = "https://sider.ai/api/v3/completion/text"
+SIDER_APP_NAME = "ChitChat_Mac"
+SIDER_APP_VERSION = "4.40.0"
+SIDER_TIMEZONE = "Asia/Shanghai"
+SIDER_ORIGIN = "chrome-extension://dhoenijjpgpeimemopealfcbiecgceod"
+
+# Anthropic model ID -> Sider model ID
+# Sider's available model names verified against their API
+MODEL_MAP: Dict[str, str] = {
+    # Claude Haiku
+    "claude-3-haiku-20240307": "claude-3-haiku",
+    "claude-3.5-haiku-latest": "claude-3.5-haiku",
+    "claude-haiku-4-5-latest": "claude-haiku-4.5",
+    "claude-haiku-4-5-20251015": "claude-haiku-4.5",
+    # Claude Sonnet
+    "claude-3.5-sonnet-20241022": "claude-3.5-sonnet",
+    "claude-sonnet-4-20250514": "claude-sonnet-4",
+    "claude-sonnet-4.5-latest": "claude-4.5-sonnet",
+    # Claude Opus
+    "claude-opus-4-20250414": "claude-opus-4",
+    "claude-opus-4.5-latest": "claude-opus-4.5",
+    "claude-3-opus-20240229": "claude-opus-4.5",
+    # GPT
+    "gpt-4o": "gpt-4o",
+    "gpt-4o-2024-05-13": "gpt-4o",
+    "gpt-4.1": "gpt-4.1",
+    "gpt-4.1-2025-04-14": "gpt-4.1",
+    "gpt-4.1-mini": "gpt-4.1-mini",
+    "gpt-4.1-mini-2025-04-14": "gpt-4.1-mini",
+    "gpt-4.1-nano": "gpt-4.1-nano",
+    "gpt-4.1-nano-2025-04-14": "gpt-4.1-nano",
+    "gpt-5": "gpt-5",
+    "gpt-5-2025-08-07": "gpt-5",
+    "gpt-5-mini": "gpt-5-mini",
+    "gpt-5-mini-2025-08-07": "gpt-5-mini",
+    "gpt-5-nano": "gpt-5-nano",
+    "gpt-5-nano-2025-08-07": "gpt-5-nano",
+    # Gemini
+    "gemini-2.0-flash-001": "gemini-2.0-flash",
+    "gemini-2.5-pro": "gemini-2.5-pro",
+    "gemini-2.5-flash": "gemini-2.5-flash",
+    "gemini-2.5-flash-2025-07-23": "gemini-2.5-flash",
+}
+
+# Short model name mapping
+SHORT_MODEL_MAP: Dict[str, str] = {
+    "claude-3-haiku": "claude-3-haiku",
+    "claude-3.5-haiku": "claude-3.5-haiku",
+    "claude-haiku-4-5": "claude-haiku-4.5",
+    "claude-haiku-4.5-latest": "claude-haiku-4.5",
+    "claude-3.5-sonnet": "claude-3.5-sonnet",
+    "claude-sonnet-4": "claude-sonnet-4",
+    "claude-sonnet-4.5": "claude-4.5-sonnet",
+    "claude-sonnet-4.5-latest": "claude-4.5-sonnet",
+    "claude-opus-4": "claude-opus-4",
+    "claude-opus-4.5": "claude-opus-4.5",
+    "claude-opus-4.5-latest": "claude-opus-4.5",
+    "gpt-4o": "gpt-4o",
+    "gpt-4.1": "gpt-4.1",
+    "gpt-4.1-mini": "gpt-4.1-mini",
+    "gpt-4.1-nano": "gpt-4.1-nano",
+    "gpt-5": "gpt-5",
+    "gpt-5-mini": "gpt-5-mini",
+    "gpt-5-nano": "gpt-5-nano",
+    "gemini-2.0-flash": "gemini-2.0-flash",
+    "gemini-2.5-pro": "gemini-2.5-pro",
+    "gemini-2.5-flash": "gemini-2.5-flash",
+}
+
+# Sider native models (basic + advanced)
+SIDER_BASIC_MODELS = [
+    "sider",  # Sider Fusion
+    "gpt-4o-mini",
+    "claude-3-haiku",
+    "claude-3.5-haiku",
+    "gemini-1.5-flash",
+    "gemini-2.0-flash",
+    "llama-3",
+    "llama-3.3-70b",
+    "deepseek-chat",
+    "deepseek-r1-distill-llama-70b",
+]
+
+SIDER_ADVANCED_MODELS = [
+    "gpt-4o",
+    "claude-3.5-sonnet",
+    "gemini-1.5-pro",
+    "llama-3.1-405b",
+    "o1-mini",
+    "o1",
+    "deepseek-reasoner",
+    "claude-sonnet-4",
+    "claude-opus-4",
+    "gemini-2.5-pro",
+    "claude-haiku-4.5",
+    "claude-4.5-sonnet",
+    "claude-opus-4.5",
+    "gpt-4.1",
+    "gpt-4.1-mini",
+    "gpt-4.1-nano",
+    "gpt-5",
+    "gpt-5-mini",
+    "gpt-5-nano",
+    "gemini-2.5-flash",
+]
+
+
+def model_to_sider(model: str) -> str:
+    """Convert an OpenAI/Anthropic model ID to a Sider model ID."""
+    return MODEL_MAP.get(model) or SHORT_MODEL_MAP.get(model) or model
+
+
+def extract_text_content(content: Union[str, list]) -> str:
+    """Extract plain text from message content."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            btype = block.get("type", "")
+            if btype == "text":
+                parts.append(block.get("text", ""))
+            elif btype == "tool_result":
+                result_text = block.get("content", "")
+                if isinstance(result_text, str):
+                    parts.append(result_text)
+                elif isinstance(result_text, list):
+                    for tb in result_text:
+                        if tb.get("type") == "text":
+                            parts.append(tb.get("text", ""))
+        return "\n".join(parts)
+    return str(content)
+
+
+def _make_example_value(schema: dict) -> Any:
+    """Build a Python value that matches *schema*, for use in JSON examples."""
+    t = schema.get("type", "object")
+    if t == "string":
+        enums = schema.get("enum")
+        return enums[0] if enums else "..."
+    elif t in ("number", "integer"):
+        return 0
+    elif t == "boolean":
+        return True
+    elif t == "null":
+        return None
+    elif t == "array":
+        return [_make_example_value(schema.get("items", {}))]
+    elif t == "object":
+        return {k: _make_example_value(v) for k, v in schema.get("properties", {}).items()}
+    return "..."
+
+
+def _describe_schema_lines(schema: dict, indent: int = 0) -> List[str]:
+    """Recursively produce human-readable bullet lines describing a schema."""
+    lines: List[str] = []
+    pad = "  " * indent
+    props = schema.get("properties", {})
+    required_set = set(schema.get("required", []))
+    for pname, pinfo in props.items():
+        req_label = "[REQUIRED]" if pname in required_set else "[optional]"
+        ptype = pinfo.get("type", "string")
+        pdesc = pinfo.get("description", "")
+        desc_str = f": {pdesc}" if pdesc else ""
+        lines.append(f"{pad}  - {pname} {req_label} ({ptype}){desc_str}")
+        if ptype == "object" and pinfo.get("properties"):
+            lines.extend(_describe_schema_lines(pinfo, indent + 1))
+        elif ptype == "array":
+            items_schema = pinfo.get("items", {})
+            itype = items_schema.get("type", "object")
+            lines.append(f"{pad}    Each item is an ({itype}):")
+            if itype == "object" and items_schema.get("properties"):
+                lines.extend(_describe_schema_lines(items_schema, indent + 2))
+    return lines
+
+
+def _make_schema_default(ptype: str) -> Any:
+    """Return a zero-value for the given JSON schema type."""
+    if ptype == "string":
+        return ""
+    elif ptype in ("number", "integer"):
+        return 0
+    elif ptype == "boolean":
+        return False
+    elif ptype == "array":
+        return []
+    elif ptype == "object":
+        return {}
+    return ""
+
+
+def _coerce_value_to_schema(value: Any, schema: dict, field_name: str = "", parent_args: Optional[dict] = None) -> Any:
+    """Recursively coerce *value* so it satisfies *schema*.
+
+    Handles the common model mistakes:
+    - String provided where object expected → wrap in first string property.
+    - String items in an array-of-objects → wrap each in first string property.
+    - Missing required / string-typed fields in nested objects → add defaults.
+    """
+    t = schema.get("type", "object")
+
+    if t == "string":
+        if isinstance(value, str):
+            return value
+        return str(value) if value is not None else ""
+
+    elif t in ("number", "integer"):
+        if isinstance(value, (int, float)):
+            return value
+        try:
+            return int(value) if t == "integer" else float(value)
+        except (TypeError, ValueError):
+            return 0
+
+    elif t == "boolean":
+        return value if isinstance(value, bool) else bool(value)
+
+    elif t == "array":
+        if not isinstance(value, list):
+            return []
+        items_schema = schema.get("items", {})
+        if not items_schema:
+            return value
+        return [_coerce_value_to_schema(item, items_schema) for item in value]
+
+    elif t == "object":
+        props = schema.get("properties", {})
+        required_set = set(schema.get("required", []))
+
+        # Model returned a string where an object was expected → wrap it
+        if isinstance(value, str):
+            first_str_key = next(
+                (k for k, v in props.items() if v.get("type", "string") == "string"),
+                None,
+            )
+            value = {first_str_key: value} if first_str_key else {}
+
+        if not isinstance(value, dict):
+            value = {}
+
+        result: Dict[str, Any] = {}
+        # Recursively coerce every key already present
+        for k, v in value.items():
+            if k in props:
+                result[k] = _coerce_value_to_schema(v, props[k], field_name=k, parent_args=value)
+            else:
+                result[k] = v  # preserve unknown keys
+
+        # Fill missing required and string-typed fields with sensible defaults
+        for field, pinfo in props.items():
+            if field in result:
+                continue
+            ptype = pinfo.get("type", "string")
+            is_required = field in required_set
+            if not is_required and ptype != "string":
+                continue
+            # Prefer a descriptive default for well-known fields
+            if field == "description" and "command" in result:
+                default: Any = f"Run: {result['command']}"
+            elif field == "description" and parent_args and "command" in parent_args:
+                default = f"Run: {parent_args['command']}"
+            else:
+                default = _make_schema_default(ptype)
+            result[field] = default
+            verbose_logger.debug(
+                "Sider schema coercion: added missing '%s' (type=%s) to nested object",
+                field, ptype,
+            )
+
+        return result
+
+    return value
+
+
+def format_tools_for_system_prompt(tools: List[dict]) -> str:
+    """Convert OpenAI tool definitions into a system-prompt instruction block.
+
+    Teaches the model to emit ``<tool_call>`` XML when it wants to use a tool.
+    Shows nested schemas with concrete full examples so the model knows the
+    exact JSON structure required.
+    """
+    lines = [
+        "You have access to the following tools.",
+        "",
+        "TOOL CALLING FORMAT — follow exactly:",
+        "  <tool_call>",
+        '  {"name": "tool_name", "arguments": { ... }}',
+        "  </tool_call>",
+        "",
+        "CRITICAL RULES:",
+        "1. Include EVERY parameter marked [REQUIRED] — never omit them.",
+        "2. For array-of-objects, each item MUST be a JSON object with the listed fields.",
+        "3. Output the <tool_call> block alone, with no text before or after it.",
+        "4. Use valid JSON inside the block — double-quoted strings, proper nesting.",
+        "5. Call only one tool at a time; wait for the result before calling another.",
+        "",
+        "Available tools:",
+    ]
+    for tool in tools:
+        if tool.get("type") != "function":
+            continue
+        func = tool.get("function", {})
+        name = func.get("name", "")
+        desc = func.get("description", "")
+        params = func.get("parameters", {})
+        lines.append(f"\n### {name}")
+        if desc:
+            lines.append(desc)
+        props = params.get("properties", {})
+        if props:
+            lines.append("Parameters:")
+            lines.extend(_describe_schema_lines(params))
+        # Build and append a concrete JSON example for each tool
+        example_args = {k: _make_example_value(v) for k, v in props.items()}
+        example_json = json.dumps({"name": name, "arguments": example_args}, indent=2, ensure_ascii=False)
+        lines.append(f"Example call:\n{example_json}")
+    return "\n".join(lines)
+
+
+# ContextVar propagates correctly across asyncio tasks and thread-pool hops,
+# unlike threading.local() which breaks when LiteLLM dispatches sync code
+# via run_in_executor.
+_current_tools_var: ContextVar[List[dict]] = ContextVar("sider_current_tools", default=[])
+
+
+def _store_tools_for_thread(tools: Optional[List[dict]]) -> None:
+    """Save the current request's tools so the streaming handler can access them."""
+    _current_tools_var.set(tools or [])
+
+
+def _get_tools_for_thread() -> List[dict]:
+    """Retrieve tools stored for the current async context."""
+    return _current_tools_var.get()
+
+
+def fill_missing_required_args(
+    tool_calls: List[dict], tools: List[dict]
+) -> List[dict]:
+    """Coerce tool call arguments to satisfy their JSON schemas.
+
+    Recursively fixes the model output:
+    - Adds missing required / string-typed fields with sensible defaults.
+    - Converts string items to objects when the schema expects array-of-objects.
+    - Wraps a bare string in the first string property when an object is expected.
+
+    This covers the Zod validation failures seen with opencode, where every
+    ``z.string()`` field is non-optional even when not listed in ``required[]``.
+    """
+    schemas: Dict[str, dict] = {}
+    for tool in tools:
+        if tool.get("type") != "function":
+            continue
+        func = tool.get("function", {})
+        schemas[func.get("name", "")] = func.get("parameters", {})
+
+    result = []
+    for tc in tool_calls:
+        func_info = tc.get("function", {})
+        name = func_info.get("name", "")
+        raw_args = func_info.get("arguments", "{}")
+        try:
+            args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+        except json.JSONDecodeError:
+            result.append(tc)
+            continue
+
+        if not isinstance(args, dict):
+            result.append(tc)
+            continue
+
+        schema = schemas.get(name, {})
+        if not schema:
+            result.append(tc)
+            continue
+
+        coerced = _coerce_value_to_schema(args, schema)
+        if coerced != args:
+            verbose_logger.debug(
+                "Sider tool-call coercion: fixed args for %s: %s -> %s",
+                name, args, coerced,
+            )
+            tc = {**tc, "function": {**func_info, "arguments": json.dumps(coerced)}}
+        result.append(tc)
+    return result
+
+
+def parse_tool_calls_from_text(text: str) -> Tuple[str, List[dict]]:
+    """Extract ``<tool_call>`` blocks from model output.
+
+    Returns ``(clean_text, tool_calls)`` where *clean_text* has the tool-call
+    XML removed and *tool_calls* is a list of dicts with OpenAI tool_call shape::
+
+        [{"id": "call_xxx", "type": "function",
+          "function": {"name": "...", "arguments": "..."}}]
+    """
+    tool_calls: List[dict] = []
+    clean_parts: List[str] = []
+    last_end = 0
+
+    pattern = re.compile(
+        r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL | re.IGNORECASE
+    )
+    for match in pattern.finditer(text):
+        before = text[last_end : match.start()].strip()
+        if before:
+            clean_parts.append(before)
+        try:
+            call_json = json.loads(match.group(1).strip())
+            name = call_json.get("name", "")
+            args = call_json.get("arguments", {})
+            tool_calls.append(
+                {
+                    "id": f"call_{uuid.uuid4().hex[:24]}",
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "arguments": json.dumps(args) if isinstance(args, dict) else str(args),
+                    },
+                }
+            )
+        except (json.JSONDecodeError, AttributeError):
+            # Malformed — keep as text
+            clean_parts.append(match.group(0))
+        last_end = match.end()
+
+    remaining = text[last_end:].strip()
+    if remaining:
+        clean_parts.append(remaining)
+    clean_text = "\n".join(clean_parts).strip()
+    return clean_text, tool_calls
+
+
+def build_prompt_from_messages(messages: List[dict]) -> Tuple[str, Optional[str]]:
+    """Convert OpenAI messages array to Sider prompt + system text.
+
+    Tool calls and results are rendered as part of the conversation turns so the
+    model understands the full context of prior tool use.
+
+    Returns: (prompt, system_text)
+    """
+    system_parts: List[str] = []
+    # Ordered conversation turns for multi-turn reconstruction
+    turns: List[dict] = []  # {"role": "user"|"assistant"|"tool_result", "content": str}
+
+    for msg in messages:
+        role = msg.get("role", "")
+        content = msg.get("content", "")
+
+        if role == "system":
+            if isinstance(content, str):
+                system_parts.append(content)
+            elif isinstance(content, list):
+                for block in content:
+                    if isinstance(block, dict) and block.get("type") == "text":
+                        system_parts.append(block.get("text", ""))
+            continue
+
+        if role == "tool":
+            # Tool result from a prior assistant tool call
+            tid = msg.get("tool_call_id", "")
+            c = extract_text_content(content)
+            turns.append({"role": "tool_result", "content": f"[Tool result ({tid})]: {c}"})
+            continue
+
+        if role == "assistant":
+            # May have tool_calls, text content, or both
+            parts: List[str] = []
+            if content:
+                text = extract_text_content(content)
+                if text.strip():
+                    parts.append(text)
+            if msg.get("tool_calls"):
+                for tc in msg["tool_calls"]:
+                    fn = tc.get("function", {})
+                    name = fn.get("name", "")
+                    args = fn.get("arguments", "")
+                    parts.append(f"<tool_call>{{\"name\": \"{name}\", \"arguments\": {args}}}</tool_call>")
+            if parts:
+                turns.append({"role": "assistant", "content": "\n".join(parts)})
+            continue
+
+        # user role (possibly with mixed content blocks)
+        if isinstance(content, list):
+            text_blocks: List[str] = []
+            for block in content:
+                if not isinstance(block, dict):
+                    continue
+                btype = block.get("type", "")
+                if btype == "text":
+                    text_blocks.append(block.get("text", ""))
+                elif btype == "tool_result":
+                    tid = block.get("tool_call_id", "")
+                    c = block.get("content", "")
+                    if isinstance(c, list):
+                        c = " ".join(b.get("text", "") for b in c if b.get("type") == "text")
+                    turns.append({"role": "tool_result", "content": f"[Tool result ({tid})]: {c}"})
+                elif btype == "tool_use":
+                    name = block.get("name", "")
+                    inp = json.dumps(block.get("input", {}))
+                    turns.append({"role": "assistant", "content": f"<tool_call>{{\"name\": \"{name}\", \"arguments\": {inp}}}</tool_call>"})
+            if text_blocks:
+                turns.append({"role": "user", "content": "\n".join(text_blocks)})
+        elif isinstance(content, str) and content.strip():
+            turns.append({"role": "user", "content": content})
+
+    # Build the final prompt from turns
+    is_single_user = len(turns) == 1 and turns[0]["role"] == "user"
+    if is_single_user:
+        prompt = turns[0]["content"]
+    else:
+        parts_list: List[str] = []
+        for turn in turns:
+            r = turn["role"]
+            c = turn["content"]
+            if r == "user":
+                parts_list.append(f"Human: {c}")
+            elif r == "assistant":
+                parts_list.append(f"Assistant: {c}")
+            elif r == "tool_result":
+                # Inject as assistant-visible context
+                parts_list.append(f"Tool: {c}")
+        prompt = "\n\n".join(parts_list)
+
+    system = "\n".join(system_parts) if system_parts else None
+    return prompt, system
+
+
+class SiderChatConfig(BaseConfig):
+    """Sider.ai chat completion configuration.
+
+    Reference: https://github.com/qfcy/sider-ai-api
+    """
+
+    max_tokens: Optional[int] = None
+    temperature: Optional[float] = None
+    top_p: Optional[float] = None
+    stop: Optional[Union[str, List[str]]] = None
+
+    # Last tool definitions received from the caller — used by the streaming
+    # handler to post-process missing required arguments.  For a single-user
+    # proxy this is safe; for multi-user add proper per-request isolation.
+    _last_openai_tools: Optional[List[dict]] = None
+
+    @property
+    def custom_llm_provider(self) -> Optional[str]:
+        return "sider"
+
+    @classmethod
+    def get_config(cls):
+        return super().get_config()
+
+    def _get_api_key(self) -> str:
+        """Get Sider API key from environment or token file.
+
+        Lookup order:
+        1. ``SIDER_API_KEY`` env var (plain token or ``Bearer <token>``)
+        2. JSON file at ``SIDER_TOKEN_FILE`` env var (default: ``_token.json``
+           in the current working directory).  The file must contain
+           ``{"token": "Bearer <token>"}`` or ``{"token": "<token>"}``.
+        """
+        import json
+        import os
+
+        api_key = get_secret_str("SIDER_API_KEY")
+        if not api_key:
+            # Fallback: load from token JSON file
+            token_file = os.environ.get("SIDER_TOKEN_FILE", "_token.json")
+            if os.path.isfile(token_file):
+                try:
+                    with open(token_file, encoding="utf-8") as f:
+                        data = json.load(f)
+                    api_key = data.get("token", "")
+                except Exception as exc:
+                    verbose_logger.warning(
+                        f"Sider: failed to read token file {token_file!r}: {exc}"
+                    )
+
+        if not api_key:
+            raise SiderError(
+                status_code=401,
+                message=(
+                    "Sider API key required. Set SIDER_API_KEY environment variable "
+                    "or place a token file at SIDER_TOKEN_FILE (default: _token.json)."
+                ),
+            )
+        if api_key.startswith("Bearer "):
+            api_key = api_key[7:]
+        return api_key
+
+    def _get_api_base(self) -> str:
+        """Get Sider API base URL."""
+        return get_secret_str("SIDER_API_BASE") or SIDER_API_BASE
+
+    def convert_openai_input_to_sider(
+        self,
+        model: str,
+        messages: List[AllMessageValues],
+        optional_params: dict,
+    ) -> dict:
+        """Convert OpenAI-format input to Sider API payload."""
+        prompt, system_text = build_prompt_from_messages(
+            [dict(m) for m in messages]
+        )
+
+        sider_model = model_to_sider(model)
+
+        # Build Sider tools.auto from OpenAI tool definitions
+        sider_tools = self._convert_tools(optional_params.get("tools"))
+
+        prompt_templates: List[dict] = []
+        if optional_params.get("thinking", {}).get("type") in ("enabled", "adaptive"):
+            prompt_templates.append({"id": "thinking", "enabled": True})
+
+        # Build clean prompt — truncate system text to avoid Sider's word limit (code 1000)
+        # but do NOT add constraining instructions like "Answer directly:" that shorten responses.
+        #
+        # When the caller passes OpenAI ``tools``, inject their definitions into the system
+        # prompt so the model knows how to call them using our <tool_call> emulation format.
+        openai_tools: Optional[List[dict]] = optional_params.get("tools")
+        # Store tools on self (reliable) and in ContextVar (async fallback) so
+        # the streaming handler can post-process missing required arguments.
+        self._last_openai_tools = openai_tools or []
+        _store_tools_for_thread(openai_tools)
+        if openai_tools:
+            tool_instructions = format_tools_for_system_prompt(openai_tools)
+            system_text = (
+                f"{tool_instructions}\n\n{system_text}"
+                if system_text
+                else tool_instructions
+            )
+
+        if system_text:
+            max_system_len = 3000
+            if len(system_text) > max_system_len:
+                system_text = system_text[:max_system_len] + "\n\n[...]"
+            optimized_prompt = f"{system_text}\n\n{prompt}" if prompt else system_text
+        else:
+            optimized_prompt = prompt
+
+        payload: Dict[str, Any] = {
+            "prompt": optimized_prompt,
+            "stream": optional_params.get("stream", True),
+            "app_name": SIDER_APP_NAME,
+            "app_version": SIDER_APP_VERSION,
+            "tz_name": SIDER_TIMEZONE,
+            "cid": optional_params.get("extra_body", {}).get("cid", ""),
+            "model": sider_model,
+            "search": False,
+            "auto_search": False,
+            "filter_search_history": False,
+            "from": "chat",
+            "group_id": "default",
+            "chat_models": [],
+            "files": [],
+            "prompt_templates": prompt_templates,
+            "tools": {"auto": sider_tools} if sider_tools else {},
+            "extra_info": {
+                "origin_url": SIDER_ORIGIN + "/standalone.html",
+                "origin_title": "Sider",
+            },
+        }
+
+        # Map optional params
+        if "max_tokens" in optional_params:
+            payload["max_tokens"] = optional_params["max_tokens"]
+        elif "max_completion_tokens" in optional_params:
+            payload["max_tokens"] = optional_params["max_completion_tokens"]
+        if "temperature" in optional_params:
+            payload["temperature"] = optional_params["temperature"]
+        if "top_p" in optional_params:
+            payload["top_p"] = optional_params["top_p"]
+        if "stop" in optional_params:
+            stop_val = optional_params["stop"]
+            if isinstance(stop_val, str):
+                stop_val = [stop_val]
+            payload["stop_sequences"] = stop_val
+
+        return payload
+
+    def _convert_tools(self, tools: Optional[List[dict]]) -> List[str]:
+        """Convert OpenAI tool definitions to Sider's tools.auto format.
+
+        Sider's tools.auto only accepts: "search", "data_analysis", "artifact".
+        """
+        if not tools:
+            return []
+
+        sider_valid_tools = {
+            "web_search": "search",
+            "search": "search",
+            "data_analysis": "data_analysis",
+            "artifact": "artifact",
+        }
+
+        sider_tools: List[str] = []
+        for tool in tools:
+            t = tool.get("type", "function")
+            if t == "function":
+                func = tool.get("function", {})
+                name = func.get("name", "").lower()
+                sider_name = sider_valid_tools.get(name)
+                if sider_name and sider_name not in sider_tools:
+                    sider_tools.append(sider_name)
+
+        return sider_tools
+
+    # ------------------------------------------------------------------
+    # Abstract method implementations required by BaseConfig
+    # ------------------------------------------------------------------
+
+    def validate_environment(
+        self,
+        headers: dict,
+        model: str,
+        messages: List[AllMessageValues],
+        optional_params: dict,
+        litellm_params: dict,
+        api_key: Optional[str] = None,
+        api_base: Optional[str] = None,
+    ) -> dict:
+        """Build and return Sider request headers."""
+        resolved_key = api_key or self._get_api_key()
+        return build_sider_headers(resolved_key)
+
+    def get_complete_url(
+        self,
+        api_base: Optional[str],
+        api_key: Optional[str],
+        model: str,
+        optional_params: dict,
+        litellm_params: dict,
+        stream: Optional[bool] = None,
+    ) -> str:
+        """Return the Sider API endpoint URL."""
+        return api_base or self._get_api_base()
+
+    def transform_request(
+        self,
+        model: str,
+        messages: List[AllMessageValues],
+        optional_params: dict,
+        litellm_params: dict,
+        headers: dict,
+    ) -> dict:
+        """Convert OpenAI-formatted request to Sider payload.
+
+        Sider's API is streaming-only; ``stream`` is always forced to ``True``
+        regardless of what the caller requested.
+        """
+        params = dict(optional_params)
+        # Sider only supports SSE — always stream at the transport level.
+        params["stream"] = True
+        payload = self.convert_openai_input_to_sider(
+            model=model,
+            messages=messages,
+            optional_params=params,
+        )
+        return payload
+
+    def transform_response(
+        self,
+        model: str,
+        raw_response: httpx.Response,
+        model_response: LiteLLMModelResponse,
+        logging_obj: Any,
+        request_data: dict,
+        messages: List[AllMessageValues],
+        optional_params: dict,
+        litellm_params: dict,
+        encoding: Any,
+        api_key: Optional[str] = None,
+        json_mode: Optional[bool] = None,
+    ) -> LiteLLMModelResponse:
+        """Transform a (internally-streamed) Sider response to OpenAI ModelResponse."""
+        return self._transform_response(
+            model=model,
+            response=raw_response,
+            model_response=model_response,
+            logging_obj=logging_obj,
+            request_data=request_data,
+            messages=messages,
+            optional_params=optional_params,
+            litellm_params=litellm_params,
+            encoding=encoding,
+            api_key=api_key,
+            json_mode=json_mode,
+        )
+
+    def get_error_class(
+        self,
+        error_message: str,
+        status_code: int,
+        headers: Union[dict, httpx.Headers],
+    ) -> BaseLLMException:
+        """Return a SiderError for the given status code and message."""
+        return SiderError(
+            status_code=status_code,
+            message=error_message,
+            headers=headers if isinstance(headers, httpx.Headers) else None,
+        )
+
+    # ------------------------------------------------------------------
+
+    def get_supported_openai_params(self, model: str) -> List[str]:
+        """Return supported OpenAI params for Sider."""
+        return [
+            "stream",
+            "temperature",
+            "top_p",
+            "max_tokens",
+            "max_completion_tokens",
+            "stop",
+            "tools",
+            "tool_choice",
+            "extra_body",
+        ]
+
+    def map_openai_params(
+        self,
+        non_default_params: dict,
+        optional_params: dict,
+        model: str,
+        drop_params: bool = False,
+    ) -> dict:
+        """Map OpenAI params to Sider params."""
+        mapped = {}
+        if "max_tokens" in non_default_params:
+            mapped["max_tokens"] = non_default_params["max_tokens"]
+        if "max_completion_tokens" in non_default_params:
+            mapped["max_completion_tokens"] = non_default_params["max_completion_tokens"]
+        if "temperature" in non_default_params:
+            mapped["temperature"] = non_default_params["temperature"]
+        if "top_p" in non_default_params:
+            mapped["top_p"] = non_default_params["top_p"]
+        if "stop" in non_default_params:
+            mapped["stop"] = non_default_params["stop"]
+        if "tools" in non_default_params:
+            mapped["tools"] = non_default_params["tools"]
+        if "extra_body" in non_default_params:
+            mapped["extra_body"] = non_default_params["extra_body"]
+        return mapped
+
+    def _transform_response(
+        self,
+        model: str,
+        response: httpx.Response,
+        model_response: LiteLLMModelResponse,
+        logging_obj: Any,
+        request_data: dict,
+        messages: List[AllMessageValues],
+        optional_params: dict,
+        litellm_params: dict,
+        encoding: Any,
+        api_key: Optional[str] = None,
+        json_mode: Optional[bool] = None,
+    ) -> LiteLLMModelResponse:
+        """Transform Sider API response to OpenAI ModelResponse (non-streaming)."""
+        # For non-streaming, we still use streaming internally to capture events
+        content_text = ""
+        finish_reason = "stop"
+
+        raw_text = response.text
+        for line in raw_text.split("\n"):
+            line = line.strip()
+            if not line or line == "[DONE]":
+                continue
+            if line.startswith("data:"):
+                line = line[5:].strip()
+            if not line:
+                continue
+            try:
+                data = json.loads(line)
+                parsed = self._parse_sider_event(data)
+                if parsed["event_type"] == "text":
+                    content_text += parsed["text"]
+                elif parsed["event_type"] == "error":
+                    content_text += f"\n[Error: {parsed['error_msg']}]"
+            except json.JSONDecodeError:
+                continue
+
+        prompt_tokens = estimate_tokens(request_data.get("prompt", ""))
+
+        # Parse tool calls from accumulated text (tool call emulation)
+        clean_text, tool_calls = parse_tool_calls_from_text(content_text)
+        current_tools = _get_tools_for_thread()
+        if tool_calls and current_tools:
+            tool_calls = fill_missing_required_args(tool_calls, current_tools)
+        if tool_calls:
+            from litellm.types.utils import (  # noqa: PLC0415
+                ChatCompletionMessageToolCall,
+                Function,
+            )
+
+            model_response.choices[0].message.content = clean_text or None
+            model_response.choices[0].message.tool_calls = [
+                ChatCompletionMessageToolCall(
+                    id=tc["id"],
+                    type="function",
+                    function=Function(
+                        name=tc["function"]["name"],
+                        arguments=tc["function"]["arguments"],
+                    ),
+                )
+                for tc in tool_calls
+            ]
+            finish_reason = "tool_calls"
+        else:
+            model_response.choices[0].message.content = clean_text or content_text
+
+        completion_tokens = estimate_tokens(content_text)
+        model_response.choices[0].finish_reason = finish_reason
+        model_response.model = model
+        model_response.usage = Usage(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=prompt_tokens + completion_tokens,
+        )
+        return model_response
+
+    def _parse_sider_event(self, raw_data: dict) -> dict:
+        """Parse a single Sider streaming data object."""
+        result = {"event_type": "", "text": "", "error_msg": ""}
+        data = raw_data.get("data", {})
+        if not data or not isinstance(data, dict):
+            if raw_data.get("msg"):
+                result["event_type"] = "error"
+                result["error_msg"] = raw_data["msg"]
+            return result
+
+        event_type = data.get("type", "")
+
+        if event_type == "tool_call":
+            tc = data.get("tool_call", {})
+            if isinstance(tc, dict):
+                result["event_type"] = (
+                    "tool_call_start" if tc.get("status") == "start" else "tool_call_finish"
+                )
+                result["tool_call"] = tc
+        elif event_type == "text":
+            result["event_type"] = "text"
+            result["text"] = data.get("text", "")
+        elif event_type in ("quota", "feature_used"):
+            result["event_type"] = "quota"
+        elif "search_result" in data or "search_snippets" in data:
+            result["event_type"] = "search_result"
+        elif "cid" in data and not data.get("text"):
+            result["event_type"] = "quota"
+        else:
+            text = data.get("text", "")
+            if raw_data.get("msg"):
+                result["event_type"] = "error"
+                result["error_msg"] = raw_data["msg"]
+            elif text:
+                result["event_type"] = "text"
+                result["text"] = text
+            elif raw_data.get("code", 0) != 0:
+                result["event_type"] = "error"
+                result["error_msg"] = raw_data.get("msg", "Unknown error")
+
+        return result
+
+    def get_model_response_iterator(
+        self,
+        streaming_response: Any,
+        sync_stream: bool,
+        json_mode: Optional[bool] = False,
+    ) -> Any:
+        """Return an iterator for streaming responses."""
+        return SiderStreamingHandler(
+            streaming_response=streaming_response,
+            sync_stream=sync_stream,
+            json_mode=json_mode,
+            tools=self._last_openai_tools or [],
+        )
+
+
+class SiderStreamingHandler(BaseModelResponseIterator):
+    """Parses Sider SSE chunks into LiteLLM GenericStreamingChunk format.
+
+    Tool call emulation
+    -------------------
+    Sider's underlying models (Claude, GPT, etc.) don't expose native OpenAI
+    function-calling through Sider's API.  We emulate it by:
+
+    1. Injecting tool definitions into the system prompt as ``<tool_call>`` XML
+       instructions (done in ``SiderChatConfig.convert_openai_input_to_sider``).
+    2. Accumulating the full streaming response text here.
+    3. At stream end, parsing ``<tool_call>...</tool_call>`` blocks from the text.
+    4. Emitting proper ``GenericStreamingChunk`` objects with ``tool_use`` set
+       and ``finish_reason="tool_calls"`` when tool calls are found.
+
+    This means text appears all at once at the end (no incremental streaming),
+    which is acceptable for agentic tool-use loops.
+    """
+
+    def __init__(
+        self,
+        streaming_response: Any,
+        sync_stream: bool,
+        json_mode: Optional[bool] = False,
+        tools: Optional[List[dict]] = None,
+    ):
+        super().__init__(
+            streaming_response=streaming_response,
+            sync_stream=sync_stream,
+            json_mode=json_mode,
+        )
+        self._config = SiderChatConfig()
+        # Tools are passed directly from get_model_response_iterator (most reliable)
+        # with ContextVar as a fallback for code paths that bypass that method.
+        self._tools: List[dict] = tools if tools is not None else _get_tools_for_thread()
+        self._accumulated_text: str = ""
+        self._pending_chunks: List[GenericStreamingChunk] = []
+        self._stream_done: bool = False
+
+    # ------------------------------------------------------------------
+    # Internal helpers
+    # ------------------------------------------------------------------
+
+    def _parse_raw_line(self, raw_chunk: Any) -> Optional[dict]:
+        """Decode an SSE line and return the parsed JSON dict, or None."""
+        if isinstance(raw_chunk, bytes):
+            str_line = raw_chunk.decode("utf-8")
+            idx = str_line.find("data:")
+            if idx != -1:
+                str_line = str_line[idx:]
+        else:
+            str_line = str(raw_chunk)
+        return self._string_to_dict_parser(str_line)
+
+    def _is_done_line(self, raw_chunk: Any) -> bool:
+        line = raw_chunk.decode("utf-8") if isinstance(raw_chunk, bytes) else str(raw_chunk)
+        return "[DONE]" in line
+
+    def _finalize(self) -> None:
+        """Parse accumulated text for tool calls and populate ``_pending_chunks``."""
+        text = self._accumulated_text
+        clean_text, tool_calls = parse_tool_calls_from_text(text)
+        if tool_calls and self._tools:
+            tool_calls = fill_missing_required_args(tool_calls, self._tools)
+
+        if tool_calls:
+            # Emit text preamble (if any) before the tool calls
+            if clean_text:
+                self._pending_chunks.append(
+                    GenericStreamingChunk(
+                        text=clean_text,
+                        is_finished=False,
+                        finish_reason="",
+                        usage=None,
+                        index=0,
+                        tool_use=None,
+                    )
+                )
+            # Emit one chunk per tool call; the last one carries finish_reason
+            for i, tc in enumerate(tool_calls):
+                is_last = i == len(tool_calls) - 1
+                tool_use_chunk: ChatCompletionToolCallChunk = {
+                    "id": tc["id"],
+                    "type": "function",
+                    "function": ChatCompletionToolCallFunctionChunk(
+                        name=tc["function"]["name"],
+                        arguments=tc["function"]["arguments"],
+                    ),
+                    "index": i,
+                }
+                self._pending_chunks.append(
+                    GenericStreamingChunk(
+                        text="",
+                        is_finished=is_last,
+                        finish_reason="tool_calls" if is_last else "",
+                        usage=None,
+                        index=0,
+                        tool_use=tool_use_chunk,
+                    )
+                )
+        else:
+            # No tool calls — emit full text and signal end
+            self._pending_chunks.append(
+                GenericStreamingChunk(
+                    text=clean_text or text,
+                    is_finished=True,
+                    finish_reason="stop",
+                    usage=None,
+                    index=0,
+                    tool_use=None,
+                )
+            )
+
+    # ------------------------------------------------------------------
+    # Sync iterator — override __next__ for full-response buffering
+    # ------------------------------------------------------------------
+
+    def __next__(self) -> GenericStreamingChunk:  # type: ignore[override]
+        # Drain any pending chunks queued from _finalize()
+        if self._pending_chunks:
+            return self._pending_chunks.pop(0)
+
+        if self._stream_done:
+            raise StopIteration
+
+        # Consume SSE lines until the stream ends
+        while True:
+            try:
+                raw_chunk = self.response_iterator.__next__()
+            except StopIteration:
+                self._stream_done = True
+                self._finalize()
+                if self._pending_chunks:
+                    return self._pending_chunks.pop(0)
+                raise StopIteration
+
+            if self._is_done_line(raw_chunk):
+                self._stream_done = True
+                self._finalize()
+                if self._pending_chunks:
+                    return self._pending_chunks.pop(0)
+                return GenericStreamingChunk(
+                    text="",
+                    is_finished=True,
+                    finish_reason="stop",
+                    usage=None,
+                    index=0,
+                    tool_use=None,
+                )
+
+            parsed_dict = self._parse_raw_line(raw_chunk)
+            if parsed_dict is None:
+                continue
+
+            parsed = self._config._parse_sider_event(parsed_dict)
+            if parsed["event_type"] == "text":
+                self._accumulated_text += parsed["text"]
+            elif parsed["event_type"] == "error":
+                self._accumulated_text += f"\n[Error: {parsed['error_msg']}]"
+            # quota / search_result events are silently skipped
+
+            # Return an empty heartbeat chunk so the calling machinery doesn't
+            # think the connection is stalled
+            return GenericStreamingChunk(
+                text="",
+                is_finished=False,
+                finish_reason="",
+                usage=None,
+                index=0,
+                tool_use=None,
+            )
+
+    # ------------------------------------------------------------------
+    # Async iterator
+    # ------------------------------------------------------------------
+
+    async def __anext__(self) -> GenericStreamingChunk:  # type: ignore[override]
+        if self._pending_chunks:
+            return self._pending_chunks.pop(0)
+
+        if self._stream_done:
+            raise StopAsyncIteration
+
+        while True:
+            try:
+                raw_chunk = await self.async_response_iterator.__anext__()
+            except StopAsyncIteration:
+                self._stream_done = True
+                self._finalize()
+                if self._pending_chunks:
+                    return self._pending_chunks.pop(0)
+                raise StopAsyncIteration
+
+            if self._is_done_line(raw_chunk):
+                self._stream_done = True
+                self._finalize()
+                if self._pending_chunks:
+                    return self._pending_chunks.pop(0)
+                return GenericStreamingChunk(
+                    text="",
+                    is_finished=True,
+                    finish_reason="stop",
+                    usage=None,
+                    index=0,
+                    tool_use=None,
+                )
+
+            parsed_dict = self._parse_raw_line(raw_chunk)
+            if parsed_dict is None:
+                continue
+
+            parsed = self._config._parse_sider_event(parsed_dict)
+            if parsed["event_type"] == "text":
+                self._accumulated_text += parsed["text"]
+            elif parsed["event_type"] == "error":
+                self._accumulated_text += f"\n[Error: {parsed['error_msg']}]"
+
+            return GenericStreamingChunk(
+                text="",
+                is_finished=False,
+                finish_reason="",
+                usage=None,
+                index=0,
+                tool_use=None,
+            )
+
+    # chunk_parser kept for compatibility but not used by the overridden __next__
+    def chunk_parser(self, chunk: dict) -> GenericStreamingChunk:
+        parsed = self._config._parse_sider_event(chunk)
+        if parsed["event_type"] == "text":
+            self._accumulated_text += parsed["text"]
+        elif parsed["event_type"] == "error":
+            self._accumulated_text += f"\n[Error: {parsed['error_msg']}]"
+        return GenericStreamingChunk(
+            text="",
+            is_finished=False,
+            finish_reason="",
+            usage=None,
+            index=0,
+            tool_use=None,
+        )

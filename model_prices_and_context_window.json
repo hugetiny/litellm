@@ -37891,5 +37891,217 @@
         "metadata": {
             "notes": "DuckDuckGo Instant Answer API is free and does not require an API key."
         }
+    },
+    "sider/sider": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 128000,
+        "max_output_tokens": 4096,
+        "mode": "chat"
+    },
+    "sider/gpt-4o-mini": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 128000,
+        "max_output_tokens": 4096,
+        "mode": "chat",
+        "supports_function_calling": true
+    },
+    "sider/claude-3-haiku": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 200000,
+        "max_output_tokens": 4096,
+        "mode": "chat",
+        "supports_function_calling": true
+    },
+    "sider/claude-3.5-haiku": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 200000,
+        "max_output_tokens": 8192,
+        "mode": "chat",
+        "supports_function_calling": true
+    },
+    "sider/gemini-1.5-flash": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 1048576,
+        "max_output_tokens": 8192,
+        "mode": "chat",
+        "supports_function_calling": true
+    },
+    "sider/gemini-2.0-flash": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 1048576,
+        "max_output_tokens": 8192,
+        "mode": "chat",
+        "supports_function_calling": true
+    },
+    "sider/llama-3": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 128000,
+        "max_output_tokens": 4096,
+        "mode": "chat"
+    },
+    "sider/llama-3.3-70b": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 128000,
+        "max_output_tokens": 8192,
+        "mode": "chat",
+        "supports_function_calling": true
+    },
+    "sider/deepseek-chat": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 128000,
+        "max_output_tokens": 8192,
+        "mode": "chat"
+    },
+    "sider/deepseek-r1-distill-llama-70b": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 128000,
+        "max_output_tokens": 8192,
+        "mode": "chat",
+        "supports_reasoning": true
+    },
+    "sider/gpt-4o": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 128000,
+        "max_output_tokens": 4096,
+        "mode": "chat",
+        "supports_function_calling": true,
+        "supports_vision": true
+    },
+    "sider/claude-3.5-sonnet": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 200000,
+        "max_output_tokens": 8192,
+        "mode": "chat",
+        "supports_function_calling": true
+    },
+    "sider/gemini-1.5-pro": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 2097152,
+        "max_output_tokens": 8192,
+        "mode": "chat",
+        "supports_function_calling": true
+    },
+    "sider/llama-3.1-405b": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 128000,
+        "max_output_tokens": 8192,
+        "mode": "chat",
+        "supports_function_calling": true
+    },
+    "sider/o1-mini": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 128000,
+        "max_output_tokens": 65536,
+        "mode": "chat",
+        "supports_reasoning": true
+    },
+    "sider/o1": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 200000,
+        "max_output_tokens": 100000,
+        "mode": "chat",
+        "supports_reasoning": true
+    },
+    "sider/deepseek-reasoner": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 128000,
+        "max_output_tokens": 8192,
+        "mode": "chat",
+        "supports_reasoning": true
+    },
+    "sider/claude-sonnet-4": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 200000,
+        "max_output_tokens": 8192,
+        "mode": "chat",
+        "supports_function_calling": true
+    },
+    "sider/claude-opus-4": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 200000,
+        "max_output_tokens": 8192,
+        "mode": "chat",
+        "supports_function_calling": true
+    },
+    "sider/gemini-2.5-pro": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 1048576,
+        "max_output_tokens": 65536,
+        "mode": "chat",
+        "supports_function_calling": true,
+        "supports_reasoning": true
+    },
+    "sider/claude-haiku-4.5": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 200000,
+        "max_output_tokens": 8192,
+        "mode": "chat",
+        "supports_function_calling": true
+    },
+    "sider/claude-4.5-sonnet": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 200000,
+        "max_output_tokens": 8192,
+        "mode": "chat",
+        "supports_function_calling": true
+    },
+    "sider/claude-opus-4.5": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 200000,
+        "max_output_tokens": 8192,
+        "mode": "chat",
+        "supports_function_calling": true
+    },
+    "sider/gpt-4.1": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 1047576,
+        "max_output_tokens": 32768,
+        "mode": "chat",
+        "supports_function_calling": true
+    },
+    "sider/gpt-4.1-mini": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 1047576,
+        "max_output_tokens": 32768,
+        "mode": "chat",
+        "supports_function_calling": true
+    },
+    "sider/gpt-4.1-nano": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 1047576,
+        "max_output_tokens": 32768,
+        "mode": "chat",
+        "supports_function_calling": true
+    },
+    "sider/gpt-5": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 1047576,
+        "max_output_tokens": 128000,
+        "mode": "chat",
+        "supports_function_calling": true,
+        "supports_reasoning": true
+    },
+    "sider/gpt-5-mini": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 1047576,
+        "max_output_tokens": 128000,
+        "mode": "chat",
+        "supports_function_calling": true,
+        "supports_reasoning": true
+    },
+    "sider/gpt-5-nano": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 1047576,
+        "max_output_tokens": 128000,
+        "mode": "chat",
+        "supports_function_calling": true,
+        "supports_reasoning": true
+    },
+    "sider/gemini-2.5-flash": {
+        "litellm_provider": "sider",
+        "max_input_tokens": 1048576,
+        "max_output_tokens": 65536,
+        "mode": "chat",
+        "supports_function_calling": true
     }
 }

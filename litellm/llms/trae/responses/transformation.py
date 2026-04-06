@@ -64,15 +64,16 @@ class TraeResponsesAPIConfig(OpenAIResponsesAPIConfig):
         "timeout",
     ]
 
-    def __init__(self):
+    def __init__(self, app_type: str = "auto"):
         super().__init__()
+        self._app_type = app_type
         self._credentials_manager = None
 
     @property
     def credentials_manager(self):
         if self._credentials_manager is None:
             from ..auth import CredentialsManager
-            self._credentials_manager = CredentialsManager.get_instance()
+            self._credentials_manager = CredentialsManager.get_instance(self._app_type)
         return self._credentials_manager
 
     @property

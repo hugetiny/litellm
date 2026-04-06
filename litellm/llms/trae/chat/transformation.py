@@ -19,15 +19,16 @@ class TraeChatConfig(OpenAILikeChatConfig):
     Supports OpenAI-compatible chat/completions format for Trae API.
     """
 
-    def __init__(self):
+    def __init__(self, app_type: str = "auto"):
         super().__init__()
+        self._app_type = app_type
         self._credentials_manager = None
 
     @property
     def credentials_manager(self):
         if self._credentials_manager is None:
             from ..auth import CredentialsManager
-            self._credentials_manager = CredentialsManager.get_instance()
+            self._credentials_manager = CredentialsManager.get_instance(self._app_type)
         return self._credentials_manager
 
     def get_supported_openai_params(self, model: str) -> list:
@@ -198,6 +199,13 @@ class TraeChatConfig(OpenAILikeChatConfig):
             extra_body = optional_params["extra_body"]
             if isinstance(extra_body, dict):
                 request_body.update(extra_body)
+
+        # Debug: log the request
+        import logging
+        import json
+        logger = logging.getLogger(__name__)
+        logger.warning(f"=== TRAE OPENAI REQUEST DEBUG ===")
+        logger.warning(f"Request body: {json.dumps(request_body, ensure_ascii=False, indent=2)}")
 
         return request_body
 

@@ -313,6 +313,7 @@ LLM_CONFIG_NAMES = (
     "TraeChatConfig",
     "TraeMessagesConfig",
     "TraeResponsesAPIConfig",
+    "SiderChatConfig",
 )
 
 # Types that support lazy loading via _lazy_import_types
@@ -1149,6 +1150,10 @@ _LLM_CONFIGS_IMPORT_MAP = {
     "TraeResponsesAPIConfig": (
         ".llms.trae.responses.transformation",
         "TraeResponsesAPIConfig",
+    ),
+    "SiderChatConfig": (
+        ".llms.sider.chat.transformation",
+        "SiderChatConfig",
     ),
 }
 
