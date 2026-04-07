@@ -574,6 +574,13 @@ def _get_openai_compatible_provider_info(  # noqa: PLR0915
         ) = litellm.BedrockMantleChatConfig()._get_openai_compatible_provider_info(
             api_base, api_key
         )
+    elif custom_llm_provider == "sider":
+        api_base = (
+            api_base
+            or get_secret("SIDER_API_BASE")
+            or "https://sider.ai/api/chat/v1/completions"
+        )
+        dynamic_api_key = api_key or get_secret_str("SIDER_API_KEY")
     elif custom_llm_provider == "nvidia_nim":
         # nvidia_nim is openai compatible, we just need to set this to custom_openai and have the api_base be https://api.endpoints.anyscale.com/v1
         api_base = (

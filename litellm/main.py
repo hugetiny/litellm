@@ -2352,6 +2352,38 @@ def completion(  # type: ignore # noqa: PLR0915
                 client=client,
                 provider_config=provider_config,
             )
+        elif custom_llm_provider == "sider":
+            # Sider.ai - Unified access to multiple LLMs via sider.ai
+            api_base = (
+                api_base
+                or litellm.api_base
+                or get_secret("SIDER_API_BASE")
+                or "https://sider.ai/api/chat/v1/completions"
+            )
+
+            # set API KEY
+            api_key = api_key or litellm.api_key or litellm.sider_key or get_secret("SIDER_API_KEY")
+
+            headers = headers or litellm.headers
+
+            response = base_llm_http_handler.completion(
+                model=model,
+                stream=stream,
+                messages=messages,
+                acompletion=acompletion,
+                api_base=api_base,
+                model_response=model_response,
+                optional_params=optional_params,
+                litellm_params=litellm_params,
+                shared_session=shared_session,
+                custom_llm_provider=custom_llm_provider,
+                timeout=timeout,
+                headers=headers,
+                encoding=_get_encoding(),
+                api_key=api_key,
+                logging_obj=logging,
+                client=client,
+            )
         elif custom_llm_provider == "gigachat":
             # GigaChat - Sber AI's LLM (Russia)
             api_key = (

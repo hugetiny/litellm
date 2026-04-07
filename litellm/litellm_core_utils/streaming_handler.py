@@ -815,6 +815,10 @@ class CustomStreamWrapper:
                 and model_response.choices[0].delta["function_call"] is not None
             )
             or (
+                "reasoning_content" in completion_obj
+                and completion_obj["reasoning_content"] is not None
+            )
+            or (
                 "reasoning_content" in model_response.choices[0].delta
                 and model_response.choices[0].delta.reasoning_content is not None
             )
@@ -1174,6 +1178,14 @@ class CustomStreamWrapper:
                         "provider_specific_fields"
                     ].items():
                         setattr(model_response, key, value)
+
+                if (
+                    "reasoning_content" in anthropic_response_obj
+                    and anthropic_response_obj["reasoning_content"] is not None
+                ):
+                    completion_obj["reasoning_content"] = anthropic_response_obj[
+                        "reasoning_content"
+                    ]
 
                 response_obj = cast(Dict[str, Any], anthropic_response_obj)
             elif self.model == "replicate" or self.custom_llm_provider == "replicate":
