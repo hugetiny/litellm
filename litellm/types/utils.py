@@ -258,6 +258,9 @@ class GenericStreamingChunk(TypedDict, total=False):
     # use this dict if you want to return any provider specific fields in the response
     provider_specific_fields: Optional[Dict[str, Any]]
 
+    # reasoning / thinking content (OpenAI-compatible delta.reasoning_content)
+    reasoning_content: Optional[str]
+
 
 from enum import Enum
 

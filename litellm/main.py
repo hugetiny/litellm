@@ -2155,7 +2155,7 @@ def completion(  # type: ignore # noqa: PLR0915
                 api_base
                 or litellm.api_base
                 or get_secret("SIDER_API_BASE")
-                or "https://sider.ai/api/v3/completion/text"
+                or "https://sider.ai/api/chat/v1/completions"
             )
 
             # set API KEY

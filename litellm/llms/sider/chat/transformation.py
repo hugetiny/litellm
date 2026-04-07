@@ -38,11 +38,11 @@ TOOL_CALL_OPEN = "<tool_call>"
 TOOL_CALL_CLOSE = "</tool_call>"
 
 # Sider API configuration
-SIDER_API_BASE = "https://sider.ai/api/v3/completion/text"
-SIDER_APP_NAME = "ChitChat_Mac"
-SIDER_APP_VERSION = "4.40.0"
+SIDER_API_BASE = "https://sider.ai/api/chat/v1/completions"
+SIDER_APP_NAME = "ChitChat_Web"
+SIDER_APP_VERSION = "1.0.0"
 SIDER_TIMEZONE = "Asia/Shanghai"
-SIDER_ORIGIN = "chrome-extension://dhoenijjpgpeimemopealfcbiecgceod"
+SIDER_ORIGIN = "https://sider.ai"
 
 # Anthropic model ID -> Sider model ID
 # Sider's available model names verified against their API
@@ -55,11 +55,19 @@ MODEL_MAP: Dict[str, str] = {
     # Claude Sonnet
     "claude-3.5-sonnet-20241022": "claude-3.5-sonnet",
     "claude-sonnet-4-20250514": "claude-sonnet-4",
-    "claude-sonnet-4.5-latest": "claude-4.5-sonnet",
+    "claude-sonnet-4.5-latest": "claude-sonnet-4.6",
+    "claude-sonnet-4-5-latest": "claude-sonnet-4.6",
+    "claude-sonnet-4.6": "claude-sonnet-4.6",
+    "claude-sonnet-4.6-latest": "claude-sonnet-4.6",
+    "claude-sonnet-4-6-latest": "claude-sonnet-4.6",
     # Claude Opus
     "claude-opus-4-20250414": "claude-opus-4",
-    "claude-opus-4.5-latest": "claude-opus-4.5",
-    "claude-3-opus-20240229": "claude-opus-4.5",
+    "claude-opus-4.5-latest": "claude-opus-4.6",
+    "claude-opus-4-5-latest": "claude-opus-4.6",
+    "claude-opus-4.6": "claude-opus-4.6",
+    "claude-opus-4.6-latest": "claude-opus-4.6",
+    "claude-opus-4-6-latest": "claude-opus-4.6",
+    "claude-3-opus-20240229": "claude-opus-4.6",
     # GPT
     "gpt-4o": "gpt-4o",
     "gpt-4o-2024-05-13": "gpt-4o",
@@ -75,6 +83,7 @@ MODEL_MAP: Dict[str, str] = {
     "gpt-5-mini-2025-08-07": "gpt-5-mini",
     "gpt-5-nano": "gpt-5-nano",
     "gpt-5-nano-2025-08-07": "gpt-5-nano",
+    "gpt-5.4-mini": "gpt-5.4-mini",
     # Gemini
     "gemini-2.0-flash-001": "gemini-2.0-flash",
     "gemini-2.5-pro": "gemini-2.5-pro",
@@ -90,11 +99,23 @@ SHORT_MODEL_MAP: Dict[str, str] = {
     "claude-haiku-4.5-latest": "claude-haiku-4.5",
     "claude-3.5-sonnet": "claude-3.5-sonnet",
     "claude-sonnet-4": "claude-sonnet-4",
-    "claude-sonnet-4.5": "claude-4.5-sonnet",
-    "claude-sonnet-4.5-latest": "claude-4.5-sonnet",
+    "claude-sonnet-4.5": "claude-sonnet-4.6",
+    "claude-sonnet-4.5-latest": "claude-sonnet-4.6",
+    "claude-sonnet-4-5": "claude-sonnet-4.6",
+    "claude-sonnet-4-5-latest": "claude-sonnet-4.6",
+    "claude-sonnet-4.6": "claude-sonnet-4.6",
+    "claude-sonnet-4.6-latest": "claude-sonnet-4.6",
+    "claude-sonnet-4-6": "claude-sonnet-4.6",
+    "claude-sonnet-4-6-latest": "claude-sonnet-4.6",
     "claude-opus-4": "claude-opus-4",
-    "claude-opus-4.5": "claude-opus-4.5",
-    "claude-opus-4.5-latest": "claude-opus-4.5",
+    "claude-opus-4.5": "claude-opus-4.6",
+    "claude-opus-4.5-latest": "claude-opus-4.6",
+    "claude-opus-4-5": "claude-opus-4.6",
+    "claude-opus-4-5-latest": "claude-opus-4.6",
+    "claude-opus-4.6": "claude-opus-4.6",
+    "claude-opus-4.6-latest": "claude-opus-4.6",
+    "claude-opus-4-6": "claude-opus-4.6",
+    "claude-opus-4-6-latest": "claude-opus-4.6",
     "gpt-4o": "gpt-4o",
     "gpt-4.1": "gpt-4.1",
     "gpt-4.1-mini": "gpt-4.1-mini",
@@ -102,6 +123,7 @@ SHORT_MODEL_MAP: Dict[str, str] = {
     "gpt-5": "gpt-5",
     "gpt-5-mini": "gpt-5-mini",
     "gpt-5-nano": "gpt-5-nano",
+    "gpt-5.4-mini": "gpt-5.4-mini",
     "gemini-2.0-flash": "gemini-2.0-flash",
     "gemini-2.5-pro": "gemini-2.5-pro",
     "gemini-2.5-flash": "gemini-2.5-flash",
@@ -133,14 +155,15 @@ SIDER_ADVANCED_MODELS = [
     "claude-opus-4",
     "gemini-2.5-pro",
     "claude-haiku-4.5",
-    "claude-4.5-sonnet",
-    "claude-opus-4.5",
+    "claude-sonnet-4.6",
+    "claude-opus-4.6",
     "gpt-4.1",
     "gpt-4.1-mini",
     "gpt-4.1-nano",
     "gpt-5",
     "gpt-5-mini",
     "gpt-5-nano",
+    "gpt-5.4-mini",
     "gemini-2.5-flash",
 ]
 
@@ -313,11 +336,14 @@ def _coerce_value_to_schema(value: Any, schema: dict, field_name: str = "", pare
 
 
 def format_tools_for_system_prompt(tools: List[dict]) -> str:
-    """Convert OpenAI tool definitions into a system-prompt instruction block.
+    """Convert OpenAI or Anthropic tool definitions into a system-prompt instruction block.
 
     Teaches the model to emit ``<tool_call>`` XML when it wants to use a tool.
     Shows nested schemas with concrete full examples so the model knows the
     exact JSON structure required.
+
+    Supports both OpenAI ({type:function, function:{...}}) and
+    Anthropic ({name:..., input_schema:{...}}) tool formats.
     """
     lines = [
         "You have access to the following tools.",
@@ -337,12 +363,12 @@ def format_tools_for_system_prompt(tools: List[dict]) -> str:
         "Available tools:",
     ]
     for tool in tools:
-        if tool.get("type") != "function":
+        normalized = _normalize_tool(tool)
+        name = normalized["name"]
+        desc = normalized["description"]
+        params = normalized["parameters"]
+        if not name:
             continue
-        func = tool.get("function", {})
-        name = func.get("name", "")
-        desc = func.get("description", "")
-        params = func.get("parameters", {})
         lines.append(f"\n### {name}")
         if desc:
             lines.append(desc)
@@ -360,6 +386,7 @@ def format_tools_for_system_prompt(tools: List[dict]) -> str:
 # ContextVar propagates correctly across asyncio tasks and thread-pool hops,
 # unlike threading.local() which breaks when LiteLLM dispatches sync code
 # via run_in_executor.
+
 _current_tools_var: ContextVar[List[dict]] = ContextVar("sider_current_tools", default=[])
 
 
@@ -371,6 +398,29 @@ def _store_tools_for_thread(tools: Optional[List[dict]]) -> None:
 def _get_tools_for_thread() -> List[dict]:
     """Retrieve tools stored for the current async context."""
     return _current_tools_var.get()
+
+
+def _normalize_tool(tool: dict) -> Dict[str, Any]:
+    """Normalize either OpenAI or Anthropic tool format to a common structure.
+
+    OpenAI:    {"type": "function", "function": {"name": ..., "description": ..., "parameters": {...}}}
+    Anthropic: {"name": ..., "description": ..., "input_schema": {...}}
+
+    Returns: {"name": str, "description": str, "parameters": dict}
+    """
+    if "function" in tool:
+        func = tool["function"]
+        return {
+            "name": func.get("name", ""),
+            "description": func.get("description", ""),
+            "parameters": func.get("parameters", {}),
+        }
+    # Anthropic format: name at root level, schema under input_schema
+    return {
+        "name": tool.get("name", ""),
+        "description": tool.get("description", ""),
+        "parameters": tool.get("input_schema", tool.get("parameters", {})),
+    }
 
 
 def fill_missing_required_args(
@@ -385,13 +435,15 @@ def fill_missing_required_args(
 
     This covers the Zod validation failures seen with opencode, where every
     ``z.string()`` field is non-optional even when not listed in ``required[]``.
+
+    Supports both OpenAI ({type:function, function:{...}}) and
+    Anthropic ({name:..., input_schema:{...}}) tool formats.
     """
     schemas: Dict[str, dict] = {}
     for tool in tools:
-        if tool.get("type") != "function":
-            continue
-        func = tool.get("function", {})
-        schemas[func.get("name", "")] = func.get("parameters", {})
+        normalized = _normalize_tool(tool)
+        if normalized["name"]:
+            schemas[normalized["name"]] = normalized["parameters"]
 
     result = []
     for tc in tool_calls:
@@ -499,22 +551,51 @@ def build_prompt_from_messages(messages: List[dict]) -> Tuple[str, Optional[str]
             # Tool result from a prior assistant tool call
             tid = msg.get("tool_call_id", "")
             c = extract_text_content(content)
+            # Truncate large tool results to stay within Sider's ~45K char prompt limit
+            max_tool_chars = 20_000
+            if len(c) > max_tool_chars:
+                kept = c[:max_tool_chars]
+                omitted = len(c) - max_tool_chars
+                c = kept + f"\n\n[... {omitted} characters truncated to fit context limit ...]"
+                verbose_logger.warning(
+                    "Sider: tool result truncated (%d chars omitted). "
+                    "File is too large for Sider's context limit.",
+                    omitted,
+                )
             turns.append({"role": "tool_result", "content": f"[Tool result ({tid})]: {c}"})
             continue
 
         if role == "assistant":
-            # May have tool_calls, text content, or both
+            # May have tool_calls (OpenAI format), tool_use blocks (Anthropic format),
+            # text content, or any combination.
             parts: List[str] = []
-            if content:
-                text = extract_text_content(content)
-                if text.strip():
-                    parts.append(text)
+            if isinstance(content, list):
+                for block in content:
+                    if not isinstance(block, dict):
+                        continue
+                    btype = block.get("type", "")
+                    if btype == "text" and block.get("text", "").strip():
+                        parts.append(block["text"])
+                    elif btype in ("thinking", "redacted_thinking"):
+                        # Anthropic extended thinking block — include thinking text
+                        # in the conversation so the model has context on prior reasoning.
+                        thinking_text = block.get("thinking", "")
+                        if thinking_text:
+                            parts.append(f"<think>{thinking_text}</think>")
+                    elif btype == "tool_use":
+                        # Anthropic format — convert to our <tool_call> emulation
+                        name = block.get("name", "")
+                        inp = json.dumps(block.get("input", {}))
+                        parts.append(f'<tool_call>{{"name": "{name}", "arguments": {inp}}}</tool_call>')
+            elif isinstance(content, str) and content.strip():
+                parts.append(content)
+            # OpenAI format: tool_calls array on the message
             if msg.get("tool_calls"):
                 for tc in msg["tool_calls"]:
                     fn = tc.get("function", {})
                     name = fn.get("name", "")
                     args = fn.get("arguments", "")
-                    parts.append(f"<tool_call>{{\"name\": \"{name}\", \"arguments\": {args}}}</tool_call>")
+                    parts.append(f'<tool_call>{{"name": "{name}", "arguments": {args}}}</tool_call>')
             if parts:
                 turns.append({"role": "assistant", "content": "\n".join(parts)})
             continue
@@ -528,28 +609,39 @@ def build_prompt_from_messages(messages: List[dict]) -> Tuple[str, Optional[str]
                 btype = block.get("type", "")
                 if btype == "text":
                     text_blocks.append(block.get("text", ""))
+                elif btype == "image_url":
+                    # Sider requires images to be uploaded separately via its REST
+                    # endpoint first — inline base64 is not supported.  Insert a
+                    # descriptive placeholder so the model knows an image was
+                    # provided even though it cannot be processed here.
+                    url = block.get("image_url", {}).get("url", "")
+                    if url.startswith("data:"):
+                        media = url.split(";")[0].replace("data:", "") if ";" in url else "image"
+                        text_blocks.append(f"[Image attachment: {media} — inline images are not supported by this provider]")
+                    elif url:
+                        text_blocks.append(f"[Image URL: {url}]")
                 elif btype == "tool_result":
-                    tid = block.get("tool_call_id", "")
+                    # Support both Anthropic (tool_use_id) and OpenAI (tool_call_id) field names
+                    tid = block.get("tool_use_id") or block.get("tool_call_id", "")
                     c = block.get("content", "")
                     if isinstance(c, list):
                         c = " ".join(b.get("text", "") for b in c if b.get("type") == "text")
                     turns.append({"role": "tool_result", "content": f"[Tool result ({tid})]: {c}"})
-                elif btype == "tool_use":
-                    name = block.get("name", "")
-                    inp = json.dumps(block.get("input", {}))
-                    turns.append({"role": "assistant", "content": f"<tool_call>{{\"name\": \"{name}\", \"arguments\": {inp}}}</tool_call>"})
             if text_blocks:
                 turns.append({"role": "user", "content": "\n".join(text_blocks)})
         elif isinstance(content, str) and content.strip():
             turns.append({"role": "user", "content": content})
 
-    # Build the final prompt from turns
-    is_single_user = len(turns) == 1 and turns[0]["role"] == "user"
-    if is_single_user:
-        prompt = turns[0]["content"]
-    else:
+    # Build the final prompt from turns, trimming to Sider's total prompt budget.
+    # Budget: Sider allows ~45 000 chars total (system + prompt).  Reserve 6 000
+    # for system text, leaving ~39 000 for conversation turns.
+    _PROMPT_BUDGET = 39_000
+
+    def _turns_to_str(turn_list: List[dict]) -> str:
+        if len(turn_list) == 1 and turn_list[0]["role"] == "user":
+            return turn_list[0]["content"]
         parts_list: List[str] = []
-        for turn in turns:
+        for turn in turn_list:
             r = turn["role"]
             c = turn["content"]
             if r == "user":
@@ -557,9 +649,24 @@ def build_prompt_from_messages(messages: List[dict]) -> Tuple[str, Optional[str]
             elif r == "assistant":
                 parts_list.append(f"Assistant: {c}")
             elif r == "tool_result":
-                # Inject as assistant-visible context
                 parts_list.append(f"Tool: {c}")
-        prompt = "\n\n".join(parts_list)
+        return "\n\n".join(parts_list)
+
+    # Trim old middle turns until the prompt fits in the budget.
+    # Always keep the last user turn (index -1 if user, else trailing context).
+    # Drop turns from the front (oldest) until we fit, but never drop the very
+    # last turn (the current user request) or leave zero turns.
+    while len(turns) > 1 and len(_turns_to_str(turns)) > _PROMPT_BUDGET:
+        dropped = turns.pop(0)
+        verbose_logger.warning(
+            "Sider: dropped old conversation turn (role=%s, %d chars) to fit "
+            "prompt budget (%d chars).",
+            dropped["role"],
+            len(dropped["content"]),
+            _PROMPT_BUDGET,
+        )
+
+    prompt = _turns_to_str(turns)
 
     system = "\n".join(system_parts) if system_parts else None
     return prompt, system
@@ -637,7 +744,7 @@ class SiderChatConfig(BaseConfig):
         messages: List[AllMessageValues],
         optional_params: dict,
     ) -> dict:
-        """Convert OpenAI-format input to Sider API payload."""
+        """Convert OpenAI-format input to Sider API payload (new /api/chat/v1/completions format)."""
         prompt, system_text = build_prompt_from_messages(
             [dict(m) for m in messages]
         )
@@ -647,14 +754,19 @@ class SiderChatConfig(BaseConfig):
         # Build Sider tools.auto from OpenAI tool definitions
         sider_tools = self._convert_tools(optional_params.get("tools"))
 
-        prompt_templates: List[dict] = []
-        if optional_params.get("thinking", {}).get("type") in ("enabled", "adaptive"):
-            prompt_templates.append({"id": "thinking", "enabled": True})
+        thinking_param = optional_params.get("thinking") or {}
+        # Support both snake_case (thinking_level) and camelCase (thinkingLevel) —
+        # opencode's @ai-sdk/openai-compatible may send either form as an extra param.
+        raw_level = (
+            optional_params.get("thinking_level")
+            or optional_params.get("thinkingLevel")
+        )
+        want_thinking = (
+            (isinstance(thinking_param, dict) and thinking_param.get("type") in ("enabled", "adaptive"))
+            or bool(raw_level)
+        )
 
-        # Build clean prompt — truncate system text to avoid Sider's word limit (code 1000)
-        # but do NOT add constraining instructions like "Answer directly:" that shorten responses.
-        #
-        # When the caller passes OpenAI ``tools``, inject their definitions into the system
+        # When the caller passes OpenAI tools, inject their definitions into the system
         # prompt so the model knows how to call them using our <tool_call> emulation format.
         openai_tools: Optional[List[dict]] = optional_params.get("tools")
         # Store tools on self (reliable) and in ContextVar (async fallback) so
@@ -670,57 +782,57 @@ class SiderChatConfig(BaseConfig):
             )
 
         if system_text:
-            max_system_len = 3000
+            # Allow enough space for tool definitions (up to ~10 tools) plus the
+            # caller's system prompt.  The remaining budget (Sider's char limit)
+            # is reserved for conversation turns and tool results.
+            max_system_len = 6000
             if len(system_text) > max_system_len:
                 system_text = system_text[:max_system_len] + "\n\n[...]"
             optimized_prompt = f"{system_text}\n\n{prompt}" if prompt else system_text
         else:
             optimized_prompt = prompt
 
+        # Extract the last user message for user_input_text field
+        last_user_text = ""
+        for msg in reversed(messages):
+            role = msg.get("role", "")
+            content = msg.get("content", "")
+            if role == "user":
+                if isinstance(content, str):
+                    last_user_text = content
+                elif isinstance(content, list):
+                    for part in content:
+                        if isinstance(part, dict) and part.get("type") == "text":
+                            last_user_text += part.get("text", "")
+                break
+
         payload: Dict[str, Any] = {
-            "prompt": optimized_prompt,
-            "stream": optional_params.get("stream", True),
-            "app_name": SIDER_APP_NAME,
-            "app_version": SIDER_APP_VERSION,
-            "tz_name": SIDER_TIMEZONE,
             "cid": optional_params.get("extra_body", {}).get("cid", ""),
+            "parent_message_id": "",
             "model": sider_model,
-            "search": False,
-            "auto_search": False,
-            "filter_search_history": False,
             "from": "chat",
-            "group_id": "default",
-            "chat_models": [],
-            "files": [],
-            "prompt_templates": prompt_templates,
-            "tools": {"auto": sider_tools} if sider_tools else {},
-            "extra_info": {
-                "origin_url": SIDER_ORIGIN + "/standalone.html",
-                "origin_title": "Sider",
-            },
+            "client_prompt": {},
+            "multi_content": [
+                {
+                    "type": "text",
+                    "text": optimized_prompt,
+                    "user_input_text": last_user_text,
+                }
+            ],
+            "prompt_templates": [],
+            "tools": {"auto": sider_tools if sider_tools else []},
+            "think_mode": {"enable": want_thinking},
         }
 
-        # Map optional params
-        if "max_tokens" in optional_params:
-            payload["max_tokens"] = optional_params["max_tokens"]
-        elif "max_completion_tokens" in optional_params:
-            payload["max_tokens"] = optional_params["max_completion_tokens"]
-        if "temperature" in optional_params:
-            payload["temperature"] = optional_params["temperature"]
-        if "top_p" in optional_params:
-            payload["top_p"] = optional_params["top_p"]
-        if "stop" in optional_params:
-            stop_val = optional_params["stop"]
-            if isinstance(stop_val, str):
-                stop_val = [stop_val]
-            payload["stop_sequences"] = stop_val
-
+        verbose_logger.debug("Sider payload: %s", json.dumps(payload, ensure_ascii=False)[:500])
         return payload
 
     def _convert_tools(self, tools: Optional[List[dict]]) -> List[str]:
-        """Convert OpenAI tool definitions to Sider's tools.auto format.
+        """Convert OpenAI or Anthropic tool definitions to Sider's tools.auto format.
 
         Sider's tools.auto only accepts: "search", "data_analysis", "artifact".
+        Supports both OpenAI ({type:function, function:{name:...}}) and
+        Anthropic ({name:..., input_schema:{...}}) tool formats.
         """
         if not tools:
             return []
@@ -734,13 +846,11 @@ class SiderChatConfig(BaseConfig):
 
         sider_tools: List[str] = []
         for tool in tools:
-            t = tool.get("type", "function")
-            if t == "function":
-                func = tool.get("function", {})
-                name = func.get("name", "").lower()
-                sider_name = sider_valid_tools.get(name)
-                if sider_name and sider_name not in sider_tools:
-                    sider_tools.append(sider_name)
+            normalized = _normalize_tool(tool)
+            name = normalized["name"].lower()
+            sider_name = sider_valid_tools.get(name)
+            if sider_name and sider_name not in sider_tools:
+                sider_tools.append(sider_name)
 
         return sider_tools
 
@@ -784,16 +894,13 @@ class SiderChatConfig(BaseConfig):
     ) -> dict:
         """Convert OpenAI-formatted request to Sider payload.
 
-        Sider's API is streaming-only; ``stream`` is always forced to ``True``
-        regardless of what the caller requested.
+        The new /api/chat/v1/completions endpoint streams by default; no
+        ``stream`` field is included in the payload.
         """
-        params = dict(optional_params)
-        # Sider only supports SSE — always stream at the transport level.
-        params["stream"] = True
         payload = self.convert_openai_input_to_sider(
             model=model,
             messages=messages,
-            optional_params=params,
+            optional_params=optional_params,
         )
         return payload
 
@@ -841,17 +948,27 @@ class SiderChatConfig(BaseConfig):
 
     # ------------------------------------------------------------------
 
+    @property
+    def supports_stream_param_in_request_body(self) -> bool:
+        """Sider's API does not accept a 'stream' field in the request body."""
+        return False
+
     def get_supported_openai_params(self, model: str) -> List[str]:
         """Return supported OpenAI params for Sider."""
         return [
             "stream",
             "temperature",
             "top_p",
+            "top_k",
             "max_tokens",
             "max_completion_tokens",
             "stop",
             "tools",
             "tool_choice",
+            "thinking",
+            "thinking_level",
+            "thinkingLevel",
+            "reasoning_effort",
             "extra_body",
         ]
 
@@ -872,12 +989,20 @@ class SiderChatConfig(BaseConfig):
             mapped["temperature"] = non_default_params["temperature"]
         if "top_p" in non_default_params:
             mapped["top_p"] = non_default_params["top_p"]
+        if "top_k" in non_default_params:
+            mapped["top_k"] = non_default_params["top_k"]
         if "stop" in non_default_params:
             mapped["stop"] = non_default_params["stop"]
         if "tools" in non_default_params:
             mapped["tools"] = non_default_params["tools"]
         if "extra_body" in non_default_params:
             mapped["extra_body"] = non_default_params["extra_body"]
+        if "thinking" in non_default_params:
+            mapped["thinking"] = non_default_params["thinking"]
+        if "thinking_level" in non_default_params:
+            mapped["thinking_level"] = non_default_params["thinking_level"]
+        if "thinkingLevel" in non_default_params:
+            mapped["thinkingLevel"] = non_default_params["thinkingLevel"]
         return mapped
 
     def _transform_response(
@@ -897,6 +1022,7 @@ class SiderChatConfig(BaseConfig):
         """Transform Sider API response to OpenAI ModelResponse (non-streaming)."""
         # For non-streaming, we still use streaming internally to capture events
         content_text = ""
+        thinking_text = ""
         finish_reason = "stop"
 
         raw_text = response.text
@@ -913,12 +1039,17 @@ class SiderChatConfig(BaseConfig):
                 parsed = self._parse_sider_event(data)
                 if parsed["event_type"] == "text":
                     content_text += parsed["text"]
+                elif parsed["event_type"] == "thinking":
+                    thinking_text += parsed.get("thinking_text", "")
                 elif parsed["event_type"] == "error":
                     content_text += f"\n[Error: {parsed['error_msg']}]"
             except json.JSONDecodeError:
                 continue
 
-        prompt_tokens = estimate_tokens(request_data.get("prompt", ""))
+        prompt_tokens = estimate_tokens(
+            request_data.get("multi_content", [{}])[0].get("text", "")
+            or request_data.get("prompt", "")
+        )
 
         # Parse tool calls from accumulated text (tool call emulation)
         clean_text, tool_calls = parse_tool_calls_from_text(content_text)
@@ -947,6 +1078,10 @@ class SiderChatConfig(BaseConfig):
         else:
             model_response.choices[0].message.content = clean_text or content_text
 
+        # Expose thinking/reasoning content so clients that understand it can display it
+        if thinking_text:
+            model_response.choices[0].message.reasoning_content = thinking_text  # type: ignore[attr-defined]
+
         completion_tokens = estimate_tokens(content_text)
         model_response.choices[0].finish_reason = finish_reason
         model_response.model = model
@@ -962,9 +1097,12 @@ class SiderChatConfig(BaseConfig):
         result = {"event_type": "", "text": "", "error_msg": ""}
         data = raw_data.get("data", {})
         if not data or not isinstance(data, dict):
-            if raw_data.get("msg"):
+            # data["data"] is null — check for error via msg or non-zero code
+            msg = raw_data.get("msg", "")
+            code = raw_data.get("code", 0)
+            if msg or code not in (0, None):
                 result["event_type"] = "error"
-                result["error_msg"] = raw_data["msg"]
+                result["error_msg"] = msg or f"Sider error code {code}"
             return result
 
         event_type = data.get("type", "")
@@ -976,10 +1114,19 @@ class SiderChatConfig(BaseConfig):
                     "tool_call_start" if tc.get("status") == "start" else "tool_call_finish"
                 )
                 result["tool_call"] = tc
+        elif event_type == "reasoning_content":
+            rc = data.get("reasoning_content", {})
+            status = rc.get("status", "")
+            text = rc.get("text", "")
+            if text:
+                result["event_type"] = "thinking"
+                result["thinking_text"] = text
+            elif status == "finish":
+                result["event_type"] = "thinking_done"
         elif event_type == "text":
             result["event_type"] = "text"
             result["text"] = data.get("text", "")
-        elif event_type in ("quota", "feature_used"):
+        elif event_type in ("quota", "feature_used", "credit_info", "message_start"):
             result["event_type"] = "quota"
         elif "search_result" in data or "search_snippets" in data:
             result["event_type"] = "search_result"
@@ -1050,8 +1197,12 @@ class SiderStreamingHandler(BaseModelResponseIterator):
         # with ContextVar as a fallback for code paths that bypass that method.
         self._tools: List[dict] = tools if tools is not None else _get_tools_for_thread()
         self._accumulated_text: str = ""
+        self._accumulated_thinking: str = ""
         self._pending_chunks: List[GenericStreamingChunk] = []
         self._stream_done: bool = False
+        # When tools are present, we must buffer the full response to detect
+        # <tool_call> blocks. When no tools, we stream text incrementally.
+        self._has_tools: bool = bool(self._tools)
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -1079,10 +1230,25 @@ class SiderStreamingHandler(BaseModelResponseIterator):
         if tool_calls and self._tools:
             tool_calls = fill_missing_required_args(tool_calls, self._tools)
 
+        thinking_chunks: List[GenericStreamingChunk] = []
+        if self._accumulated_thinking:
+            thinking_chunks.append(
+                GenericStreamingChunk(
+                    text="",
+                    is_finished=False,
+                    finish_reason="",
+                    usage=None,
+                    index=0,
+                    tool_use=None,
+                    reasoning_content=self._accumulated_thinking,
+                )
+            )
+
+        content_chunks: List[GenericStreamingChunk] = []
         if tool_calls:
             # Emit text preamble (if any) before the tool calls
             if clean_text:
-                self._pending_chunks.append(
+                content_chunks.append(
                     GenericStreamingChunk(
                         text=clean_text,
                         is_finished=False,
@@ -1104,7 +1270,7 @@ class SiderStreamingHandler(BaseModelResponseIterator):
                     ),
                     "index": i,
                 }
-                self._pending_chunks.append(
+                content_chunks.append(
                     GenericStreamingChunk(
                         text="",
                         is_finished=is_last,
@@ -1116,7 +1282,7 @@ class SiderStreamingHandler(BaseModelResponseIterator):
                 )
         else:
             # No tool calls — emit full text and signal end
-            self._pending_chunks.append(
+            content_chunks.append(
                 GenericStreamingChunk(
                     text=clean_text or text,
                     is_finished=True,
@@ -1126,6 +1292,9 @@ class SiderStreamingHandler(BaseModelResponseIterator):
                     tool_use=None,
                 )
             )
+
+        # thinking → content (in order)
+        self._pending_chunks = thinking_chunks + content_chunks
 
     # ------------------------------------------------------------------
     # Sync iterator — override __next__ for full-response buffering
@@ -1145,16 +1314,18 @@ class SiderStreamingHandler(BaseModelResponseIterator):
                 raw_chunk = self.response_iterator.__next__()
             except StopIteration:
                 self._stream_done = True
-                self._finalize()
-                if self._pending_chunks:
-                    return self._pending_chunks.pop(0)
+                if self._has_tools:
+                    self._finalize()
+                    if self._pending_chunks:
+                        return self._pending_chunks.pop(0)
                 raise StopIteration
 
             if self._is_done_line(raw_chunk):
                 self._stream_done = True
-                self._finalize()
-                if self._pending_chunks:
-                    return self._pending_chunks.pop(0)
+                if self._has_tools:
+                    self._finalize()
+                    if self._pending_chunks:
+                        return self._pending_chunks.pop(0)
                 return GenericStreamingChunk(
                     text="",
                     is_finished=True,
@@ -1169,22 +1340,60 @@ class SiderStreamingHandler(BaseModelResponseIterator):
                 continue
 
             parsed = self._config._parse_sider_event(parsed_dict)
-            if parsed["event_type"] == "text":
-                self._accumulated_text += parsed["text"]
-            elif parsed["event_type"] == "error":
-                self._accumulated_text += f"\n[Error: {parsed['error_msg']}]"
-            # quota / search_result events are silently skipped
 
-            # Return an empty heartbeat chunk so the calling machinery doesn't
-            # think the connection is stalled
-            return GenericStreamingChunk(
-                text="",
-                is_finished=False,
-                finish_reason="",
-                usage=None,
-                index=0,
-                tool_use=None,
-            )
+            if self._has_tools:
+                # Buffered path: accumulate everything, emit heartbeats
+                if parsed["event_type"] == "thinking":
+                    self._accumulated_thinking += parsed.get("thinking_text", "")
+                elif parsed["event_type"] == "text":
+                    self._accumulated_text += parsed["text"]
+                elif parsed["event_type"] == "error":
+                    self._accumulated_text += f"\n[Error: {parsed['error_msg']}]"
+                return GenericStreamingChunk(
+                    text="",
+                    is_finished=False,
+                    finish_reason="",
+                    usage=None,
+                    index=0,
+                    tool_use=None,
+                )
+
+            # No-tools path: stream incrementally
+            if parsed["event_type"] == "thinking":
+                thinking_text = parsed.get("thinking_text", "")
+                if thinking_text:
+                    return GenericStreamingChunk(
+                        text="",
+                        is_finished=False,
+                        finish_reason="",
+                        usage=None,
+                        index=0,
+                        tool_use=None,
+                        reasoning_content=thinking_text,
+                    )
+                continue
+            elif parsed["event_type"] == "thinking_done":
+                continue
+            elif parsed["event_type"] == "text":
+                return GenericStreamingChunk(
+                    text=parsed["text"],
+                    is_finished=False,
+                    finish_reason="",
+                    usage=None,
+                    index=0,
+                    tool_use=None,
+                )
+            elif parsed["event_type"] == "error":
+                return GenericStreamingChunk(
+                    text=f"\n[Error: {parsed['error_msg']}]",
+                    is_finished=False,
+                    finish_reason="",
+                    usage=None,
+                    index=0,
+                    tool_use=None,
+                )
+            # Skip quota / search_result / unknown events
+            continue
 
     # ------------------------------------------------------------------
     # Async iterator
@@ -1202,16 +1411,18 @@ class SiderStreamingHandler(BaseModelResponseIterator):
                 raw_chunk = await self.async_response_iterator.__anext__()
             except StopAsyncIteration:
                 self._stream_done = True
-                self._finalize()
-                if self._pending_chunks:
-                    return self._pending_chunks.pop(0)
+                if self._has_tools:
+                    self._finalize()
+                    if self._pending_chunks:
+                        return self._pending_chunks.pop(0)
                 raise StopAsyncIteration
 
             if self._is_done_line(raw_chunk):
                 self._stream_done = True
-                self._finalize()
-                if self._pending_chunks:
-                    return self._pending_chunks.pop(0)
+                if self._has_tools:
+                    self._finalize()
+                    if self._pending_chunks:
+                        return self._pending_chunks.pop(0)
                 return GenericStreamingChunk(
                     text="",
                     is_finished=True,
@@ -1226,24 +1437,67 @@ class SiderStreamingHandler(BaseModelResponseIterator):
                 continue
 
             parsed = self._config._parse_sider_event(parsed_dict)
-            if parsed["event_type"] == "text":
-                self._accumulated_text += parsed["text"]
-            elif parsed["event_type"] == "error":
-                self._accumulated_text += f"\n[Error: {parsed['error_msg']}]"
 
-            return GenericStreamingChunk(
-                text="",
-                is_finished=False,
-                finish_reason="",
-                usage=None,
-                index=0,
-                tool_use=None,
-            )
+            if self._has_tools:
+                # Buffered path: accumulate everything, emit heartbeats
+                if parsed["event_type"] == "thinking":
+                    self._accumulated_thinking += parsed.get("thinking_text", "")
+                elif parsed["event_type"] == "text":
+                    self._accumulated_text += parsed["text"]
+                elif parsed["event_type"] == "error":
+                    self._accumulated_text += f"\n[Error: {parsed['error_msg']}]"
+                return GenericStreamingChunk(
+                    text="",
+                    is_finished=False,
+                    finish_reason="",
+                    usage=None,
+                    index=0,
+                    tool_use=None,
+                )
+
+            # No-tools path: stream incrementally
+            if parsed["event_type"] == "thinking":
+                thinking_text = parsed.get("thinking_text", "")
+                if thinking_text:
+                    return GenericStreamingChunk(
+                        text="",
+                        is_finished=False,
+                        finish_reason="",
+                        usage=None,
+                        index=0,
+                        tool_use=None,
+                        reasoning_content=thinking_text,
+                    )
+                continue
+            elif parsed["event_type"] == "thinking_done":
+                continue
+            elif parsed["event_type"] == "text":
+                return GenericStreamingChunk(
+                    text=parsed["text"],
+                    is_finished=False,
+                    finish_reason="",
+                    usage=None,
+                    index=0,
+                    tool_use=None,
+                )
+            elif parsed["event_type"] == "error":
+                return GenericStreamingChunk(
+                    text=f"\n[Error: {parsed['error_msg']}]",
+                    is_finished=False,
+                    finish_reason="",
+                    usage=None,
+                    index=0,
+                    tool_use=None,
+                )
+            # Skip quota / search_result / unknown events
+            continue
 
     # chunk_parser kept for compatibility but not used by the overridden __next__
     def chunk_parser(self, chunk: dict) -> GenericStreamingChunk:
         parsed = self._config._parse_sider_event(chunk)
-        if parsed["event_type"] == "text":
+        if parsed["event_type"] == "thinking":
+            self._accumulated_thinking += parsed.get("thinking_text", "")
+        elif parsed["event_type"] == "text":
             self._accumulated_text += parsed["text"]
         elif parsed["event_type"] == "error":
             self._accumulated_text += f"\n[Error: {parsed['error_msg']}]"

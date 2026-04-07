@@ -2,6 +2,7 @@
 Sider.ai common utilities - error handling, model info, headers.
 """
 import os
+import uuid
 from typing import Optional
 
 import httpx
@@ -32,7 +33,7 @@ class SiderError(BaseLLMException):
 
 
 def build_sider_headers(api_key: str) -> dict:
-    """Build headers for Sider API requests."""
+    """Build headers for Sider API requests (/api/chat/v1/completions)."""
     return {
         "Accept": "*/*",
         "Accept-Encoding": "gzip, deflate, br, zstd",
@@ -43,14 +44,18 @@ def build_sider_headers(api_key: str) -> dict:
         "Sec-Fetch-Dest": "empty",
         "Sec-Fetch-Mode": "cors",
         "Sec-Fetch-Site": "none",
-        "sec-ch-ua": '"Chromium";v="133", "Microsoft Edge";v="133", "Not?A_Brand";v="99"',
+        "sec-ch-ua": '"Chromium";v="146", "Not-A.Brand";v="24", "Microsoft Edge";v="146"',
         "sec-ch-ua-mobile": "?0",
         "sec-ch-ua-platform": '"Windows"',
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
             "AppleWebKit/537.36 (KHTML, like Gecko) "
-            "Chrome/133.0.0.0 Safari/537.36 Edg/133.0.0.0"
+            "Chrome/146.0.0.0 Safari/537.36 Edg/146.0.0.0"
         ),
+        "x-app-name": "ChitChat_Web",
+        "x-app-version": "1.0.0",
+        "x-time-zone": "Asia/Shanghai",
+        "x-trace-id": str(uuid.uuid4()),
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
