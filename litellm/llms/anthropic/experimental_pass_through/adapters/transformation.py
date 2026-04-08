@@ -1236,7 +1236,7 @@ class LiteLLMAnthropicMessagesAdapter:
                 )
 
             # Handle text content
-            if choice.message.content is not None:
+            if choice.message.content not in (None, ""):
                 new_content.append(
                     AnthropicResponseContentBlockText(
                         type="text", text=choice.message.content

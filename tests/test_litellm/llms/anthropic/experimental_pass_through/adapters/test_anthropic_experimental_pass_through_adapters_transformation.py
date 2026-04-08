@@ -455,6 +455,44 @@ def test_translate_openai_response_to_anthropic_text_and_tool_calls():
     assert anthropic_response.get("stop_reason") == "tool_use"
 
 
+def test_translate_openai_response_to_anthropic_omits_empty_text_blocks():
+    openai_response = ModelResponse(
+        id="resp_empty_text",
+        model="claude-sonnet-4-6-latest",
+        choices=[
+            Choices(
+                finish_reason="tool_calls",
+                message=Message(
+                    role="assistant",
+                    content="",
+                    tool_calls=[
+                        ChatCompletionAssistantToolCall(
+                            id="call_empty_text",
+                            type="function",
+                            function=Function(
+                                name="Read",
+                                arguments='{"file_path": "/tmp/demo.txt"}',
+                            ),
+                        )
+                    ],
+                ),
+            )
+        ],
+        usage=Usage(prompt_tokens=5, completion_tokens=1),
+    )
+
+    adapter = LiteLLMAnthropicMessagesAdapter()
+    anthropic_response = adapter.translate_openai_response_to_anthropic(
+        response=openai_response
+    )
+
+    anthropic_content = anthropic_response.get("content")
+    assert anthropic_content is not None
+    assert len(anthropic_content) == 1
+    assert anthropic_content[0]["type"] == "tool_use"
+    assert anthropic_content[0]["id"] == "call_empty_text"
+
+
 def test_translate_streaming_openai_chunk_to_anthropic_with_partial_json():
     """Test that partial tool arguments are correctly handled as input_json_delta."""
     choices = [

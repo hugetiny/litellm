@@ -43,6 +43,41 @@ SIDER_APP_NAME = "ChitChat_Web"
 SIDER_APP_VERSION = "1.0.0"
 SIDER_TIMEZONE = "Asia/Shanghai"
 SIDER_ORIGIN = "https://sider.ai"
+SIDER_PROMPT_BUDGET = 39_000
+SIDER_TOTAL_PROMPT_CHAR_LIMIT = 44_000
+SIDER_TOTAL_PROMPT_WORD_LIMIT = 6_000
+SIDER_MAX_SYSTEM_CHARS = 3_000
+SIDER_MAX_SYSTEM_WORDS = 500
+SIDER_USER_INPUT_CHAR_LIMIT = 8_000
+SIDER_USER_INPUT_WORD_LIMIT = 1_500
+SIDER_TOOL_RESULT_CHAR_LIMIT = 20_000
+SIDER_TOOL_RESULT_WORD_LIMIT = 2_000
+
+# Claude Code drives the Anthropic Messages bridge with large system prompts,
+# tool schemas, and tool results. Keep this path materially below Sider's
+# undocumented word-count rejection threshold.
+SIDER_CLAUDE_PROMPT_BUDGET = 26_000
+SIDER_CLAUDE_TOTAL_PROMPT_CHAR_LIMIT = 30_000
+SIDER_CLAUDE_TOTAL_PROMPT_WORD_LIMIT = 4_000
+SIDER_CLAUDE_MAX_SYSTEM_CHARS = 1_500
+SIDER_CLAUDE_MAX_SYSTEM_WORDS = 250
+SIDER_CLAUDE_USER_INPUT_CHAR_LIMIT = 6_000
+SIDER_CLAUDE_USER_INPUT_WORD_LIMIT = 900
+SIDER_CLAUDE_TOOL_RESULT_CHAR_LIMIT = 8_000
+SIDER_CLAUDE_TOOL_RESULT_WORD_LIMIT = 1_000
+
+# Sider rejects dense code/log prompts by word count before hitting its raw
+# character ceiling, so enforce a separate non-whitespace token budget.
+_NON_WHITESPACE_TOKEN_PATTERN = re.compile(r"\S+")
+_NOISY_TOOL_RESULT_LINE_PATTERNS = (
+    re.compile(r"^\(No output\)$", re.IGNORECASE),
+    re.compile(r"^Read \d+ files?(?: \(ctrl\+o to expand\))?$", re.IGNORECASE),
+    re.compile(
+        r"^Searched for \d+ patterns?(?:, read \d+ files?)?$",
+        re.IGNORECASE,
+    ),
+)
+SIDER_EMPTY_TOOL_RESULT_PLACEHOLDER = "[Tool completed with no textual output.]"
 
 # Anthropic model ID -> Sider model ID
 # Sider's available model names verified against their API
@@ -176,10 +211,12 @@ def model_to_sider(model: str) -> str:
 def extract_text_content(content: Any) -> str:
     """Extract plain text from message content."""
     if isinstance(content, str):
-        return content
+        return _sanitize_tool_result_text_for_prompt(content)
     if isinstance(content, list):
         parts = []
         for block in content:
+            if not isinstance(block, dict):
+                continue
             btype = block.get("type", "")
             if btype == "text":
                 parts.append(block.get("text", ""))
@@ -189,10 +226,12 @@ def extract_text_content(content: Any) -> str:
                     parts.append(result_text)
                 elif isinstance(result_text, list):
                     for tb in result_text:
+                        if not isinstance(tb, dict):
+                            continue
                         if tb.get("type") == "text":
                             parts.append(tb.get("text", ""))
-        return "\n".join(parts)
-    return str(content)
+        return _sanitize_tool_result_text_for_prompt("\n".join(parts))
+    return _sanitize_tool_result_text_for_prompt(str(content))
 
 
 def extract_latest_text_block_content(content: Any) -> str:
@@ -217,13 +256,145 @@ def extract_latest_text_block_content(content: Any) -> str:
                     tool_result_parts.append(result_text)
                 elif isinstance(result_text, list):
                     for tb in result_text:
+                        if not isinstance(tb, dict):
+                            continue
                         if tb.get("type") == "text":
                             tool_result_parts.append(tb.get("text", ""))
 
         if latest_text:
             return latest_text
-        return "\n".join(tool_result_parts)
+        return _sanitize_tool_result_text_for_prompt("\n".join(tool_result_parts))
     return str(content)
+
+
+def _is_noisy_tool_result_line(line: str) -> bool:
+    """Detect transcript summary lines that add no useful tool context."""
+    normalized_line = " ".join(line.strip().split())
+    if not normalized_line:
+        return False
+    return any(
+        pattern.match(normalized_line)
+        for pattern in _NOISY_TOOL_RESULT_LINE_PATTERNS
+    )
+
+
+def _sanitize_tool_result_text_for_prompt(text: str) -> str:
+    """Drop non-semantic CLI transcript noise from tool results."""
+    if not text or not text.strip():
+        return SIDER_EMPTY_TOOL_RESULT_PLACEHOLDER
+
+    filtered_lines: List[str] = []
+    for raw_line in text.splitlines():
+        if _is_noisy_tool_result_line(raw_line):
+            continue
+        filtered_lines.append(raw_line.rstrip())
+
+    filtered_text = "\n".join(filtered_lines).strip()
+    if filtered_text:
+        return filtered_text
+
+    return SIDER_EMPTY_TOOL_RESULT_PLACEHOLDER
+
+
+def _summarize_tool_argument_value(value: Any, *, max_chars: int = 80) -> str:
+    """Render a compact tool argument value for prompt history."""
+    if isinstance(value, str):
+        compact = " ".join(value.split())
+        return json.dumps(
+            _truncate_text_keep_edges(compact, max_chars), ensure_ascii=False
+        )
+    if isinstance(value, (int, float, bool)) or value is None:
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, list):
+        if not value:
+            return "[]"
+        if all(not isinstance(item, (dict, list)) for item in value[:3]):
+            items = [
+                _summarize_tool_argument_value(item, max_chars=max_chars // 2)
+                for item in value[:3]
+            ]
+            if len(value) > 3:
+                items.append("...")
+            return "[" + ", ".join(items) + "]"
+        return f"[{len(value)} items]"
+    if isinstance(value, dict):
+        return "{}" if not value else "{...}"
+    return json.dumps(
+        _truncate_text_keep_edges(str(value), max_chars), ensure_ascii=False
+    )
+
+
+def _summarize_tool_arguments_for_prompt(arguments: Any) -> str:
+    """Compress tool-call arguments so history keeps intent, not raw payloads."""
+    parsed_arguments = arguments
+    if isinstance(parsed_arguments, str):
+        stripped_arguments = parsed_arguments.strip()
+        if not stripped_arguments:
+            return ""
+        try:
+            parsed_arguments = _load_json_lenient(stripped_arguments)
+        except json.JSONDecodeError:
+            return _truncate_text_keep_edges(" ".join(stripped_arguments.split()), 160)
+
+    if isinstance(parsed_arguments, dict):
+        parts: List[str] = []
+        for index, (key, value) in enumerate(parsed_arguments.items()):
+            if index >= 4:
+                parts.append("...")
+                break
+            parts.append(f"{key}={_summarize_tool_argument_value(value)}")
+        return _truncate_text_keep_edges(", ".join(parts), 240)
+
+    if isinstance(parsed_arguments, list):
+        return _truncate_text_keep_edges(
+            _summarize_tool_argument_value(parsed_arguments, max_chars=160),
+            160,
+        )
+
+    return _truncate_text_keep_edges(str(parsed_arguments), 160)
+
+
+def _format_tool_call_for_prompt(name: str, arguments: Any) -> str:
+    """Render prior tool calls as compact conversational context."""
+    tool_name = name or "tool"
+    argument_summary = _summarize_tool_arguments_for_prompt(arguments)
+    if argument_summary:
+        return f"[Tool call: {tool_name}({argument_summary})]"
+    return f"[Tool call: {tool_name}]"
+
+
+def _format_tool_result_turn_content(
+    tool_call_id: str,
+    raw_text: str,
+    *,
+    tool_result_char_limit: int,
+    tool_result_word_limit: int,
+) -> str:
+    """Sanitize and bound serialized tool results before they enter prompt history."""
+    cleaned_text = _sanitize_tool_result_text_for_prompt(raw_text)
+    if (
+        len(cleaned_text) > tool_result_char_limit
+        or _count_text_words(cleaned_text) > tool_result_word_limit
+    ):
+        original_chars = len(cleaned_text)
+        cleaned_text = _enforce_sider_text_limits(
+            cleaned_text,
+            max_chars=tool_result_char_limit,
+            max_words=tool_result_word_limit,
+            preserve_edges=True,
+            label="tool result",
+        )
+        omitted = max(original_chars - len(cleaned_text), 0)
+        cleaned_text += (
+            f"\n\n[... {omitted} characters truncated to fit context limit ...]"
+        )
+        verbose_logger.warning(
+            "Sider: tool result truncated (%d chars omitted). "
+            "File is too large for Sider's context limit.",
+            omitted,
+        )
+
+    return f"[Tool result ({tool_call_id})]: {cleaned_text}"
 
 
 def _load_json_lenient(value: str) -> Any:
@@ -257,6 +428,150 @@ def _truncate_text_keep_edges(text: str, max_chars: int) -> str:
     prefix_chars = remaining_chars // 2
     suffix_chars = remaining_chars - prefix_chars
     return text[:prefix_chars] + marker + text[-suffix_chars:]
+
+
+def _count_text_words(text: str) -> int:
+    """Count non-whitespace tokens to approximate Sider's word limit."""
+    if not text:
+        return 0
+    return len(_NON_WHITESPACE_TOKEN_PATTERN.findall(text))
+
+
+def _truncate_text_keep_end_by_words(text: str, max_words: int) -> str:
+    """Truncate text while preserving the most recent word-dense content."""
+    if max_words <= 0:
+        return ""
+
+    matches = list(_NON_WHITESPACE_TOKEN_PATTERN.finditer(text))
+    if len(matches) <= max_words:
+        return text
+
+    marker = "[...] "
+    marker_words = _count_text_words(marker)
+    if max_words <= marker_words:
+        start_index = matches[-max_words].start()
+        return text[start_index:].lstrip()
+
+    kept_words = max_words - marker_words
+    start_index = matches[-kept_words].start()
+    truncated = text[start_index:].lstrip()
+    if len(marker) + len(truncated) <= len(text):
+        return marker + truncated
+    return truncated
+
+
+def _truncate_text_keep_edges_by_words(text: str, max_words: int) -> str:
+    """Truncate text while preserving both the start and end by word count."""
+    if max_words <= 0:
+        return ""
+
+    matches = list(_NON_WHITESPACE_TOKEN_PATTERN.finditer(text))
+    if len(matches) <= max_words:
+        return text
+
+    marker = "\n[...]\n"
+    marker_words = _count_text_words(marker)
+    available_words = max_words - marker_words
+    if available_words <= 1:
+        return _truncate_text_keep_end_by_words(text, max_words)
+
+    prefix_words = available_words // 2
+    suffix_words = available_words - prefix_words
+    prefix_end = matches[prefix_words - 1].end()
+    suffix_start = matches[-suffix_words].start()
+    prefix = text[:prefix_end].rstrip()
+    suffix = text[suffix_start:].lstrip()
+    return prefix + marker + suffix
+
+
+def _enforce_sider_text_limits(
+    text: str,
+    *,
+    max_chars: int,
+    max_words: int,
+    preserve_edges: bool,
+    label: str,
+) -> str:
+    """Apply both character and word budgets to a Sider text field."""
+    if not text:
+        return text
+
+    original_chars = len(text)
+    original_words = _count_text_words(text)
+    limited = text
+    char_truncator = _truncate_text_keep_edges if preserve_edges else _truncate_text_keep_end
+    word_truncator = (
+        _truncate_text_keep_edges_by_words
+        if preserve_edges
+        else _truncate_text_keep_end_by_words
+    )
+
+    if len(limited) > max_chars:
+        limited = char_truncator(limited, max_chars)
+
+    if _count_text_words(limited) > max_words:
+        limited = word_truncator(limited, max_words)
+
+    if len(limited) > max_chars:
+        limited = char_truncator(limited, max_chars)
+
+    final_chars = len(limited)
+    final_words = _count_text_words(limited)
+    if final_chars != original_chars or final_words != original_words:
+        verbose_logger.warning(
+            "Sider: truncated %s from %d chars/%d words to %d chars/%d words to stay within provider limits.",
+            label,
+            original_chars,
+            original_words,
+            final_chars,
+            final_words,
+        )
+
+    return limited
+
+
+def _is_reasoning_effort_enabled(reasoning_effort: Any) -> bool:
+    """Treat any non-disabled reasoning effort as a request for Sider think mode."""
+    if isinstance(reasoning_effort, str):
+        return reasoning_effort.lower() not in ("", "none", "disabled")
+
+    if isinstance(reasoning_effort, dict):
+        if not reasoning_effort:
+            return False
+        effort_value = reasoning_effort.get("effort") or reasoning_effort.get("level")
+        if isinstance(effort_value, str):
+            return effort_value.lower() not in ("", "none", "disabled")
+        return True
+
+    return False
+
+
+def _get_sider_context_limits(sider_model: str) -> Dict[str, int]:
+    """Return prompt budgets tuned for the target Sider model family."""
+    if sider_model.startswith("claude-"):
+        return {
+            "prompt_budget": SIDER_CLAUDE_PROMPT_BUDGET,
+            "total_prompt_char_limit": SIDER_CLAUDE_TOTAL_PROMPT_CHAR_LIMIT,
+            "total_prompt_word_limit": SIDER_CLAUDE_TOTAL_PROMPT_WORD_LIMIT,
+            "max_system_chars": SIDER_CLAUDE_MAX_SYSTEM_CHARS,
+            "max_system_words": SIDER_CLAUDE_MAX_SYSTEM_WORDS,
+            "user_input_char_limit": SIDER_CLAUDE_USER_INPUT_CHAR_LIMIT,
+            "user_input_word_limit": SIDER_CLAUDE_USER_INPUT_WORD_LIMIT,
+            "tool_result_char_limit": SIDER_CLAUDE_TOOL_RESULT_CHAR_LIMIT,
+            "tool_result_word_limit": SIDER_CLAUDE_TOOL_RESULT_WORD_LIMIT,
+        }
+
+    return {
+        "prompt_budget": SIDER_PROMPT_BUDGET,
+        "total_prompt_char_limit": SIDER_TOTAL_PROMPT_CHAR_LIMIT,
+        "total_prompt_word_limit": SIDER_TOTAL_PROMPT_WORD_LIMIT,
+        "max_system_chars": SIDER_MAX_SYSTEM_CHARS,
+        "max_system_words": SIDER_MAX_SYSTEM_WORDS,
+        "user_input_char_limit": SIDER_USER_INPUT_CHAR_LIMIT,
+        "user_input_word_limit": SIDER_USER_INPUT_WORD_LIMIT,
+        "tool_result_char_limit": SIDER_TOOL_RESULT_CHAR_LIMIT,
+        "tool_result_word_limit": SIDER_TOOL_RESULT_WORD_LIMIT,
+    }
 
 
 def _make_example_value(schema: dict) -> Any:
@@ -672,7 +987,13 @@ def _split_tool_argument_chunks(arguments: str, chunk_size: int = 256) -> List[s
     return [arguments[i : i + chunk_size] for i in range(0, len(arguments), chunk_size)]
 
 
-def build_prompt_from_messages(messages: List[dict]) -> Tuple[str, Optional[str]]:
+def build_prompt_from_messages(
+    messages: List[dict],
+    *,
+    prompt_budget: int = SIDER_PROMPT_BUDGET,
+    tool_result_char_limit: int = SIDER_TOOL_RESULT_CHAR_LIMIT,
+    tool_result_word_limit: int = SIDER_TOOL_RESULT_WORD_LIMIT,
+) -> Tuple[str, Optional[str]]:
     """Convert OpenAI messages array to Sider prompt + system text.
 
     Tool calls and results are rendered as part of the conversation turns so the
@@ -701,18 +1022,17 @@ def build_prompt_from_messages(messages: List[dict]) -> Tuple[str, Optional[str]
             # Tool result from a prior assistant tool call
             tid = msg.get("tool_call_id", "")
             c = extract_text_content(content)
-            # Truncate large tool results to stay within Sider's ~45K char prompt limit
-            max_tool_chars = 20_000
-            if len(c) > max_tool_chars:
-                kept = c[:max_tool_chars]
-                omitted = len(c) - max_tool_chars
-                c = kept + f"\n\n[... {omitted} characters truncated to fit context limit ...]"
-                verbose_logger.warning(
-                    "Sider: tool result truncated (%d chars omitted). "
-                    "File is too large for Sider's context limit.",
-                    omitted,
-                )
-            turns.append({"role": "tool_result", "content": f"[Tool result ({tid})]: {c}"})
+            turns.append(
+                {
+                    "role": "tool_result",
+                    "content": _format_tool_result_turn_content(
+                        tid,
+                        c,
+                        tool_result_char_limit=tool_result_char_limit,
+                        tool_result_word_limit=tool_result_word_limit,
+                    ),
+                }
+            )
             continue
 
         if role == "assistant":
@@ -733,10 +1053,10 @@ def build_prompt_from_messages(messages: List[dict]) -> Tuple[str, Optional[str]
                         if thinking_text:
                             parts.append(f"<think>{thinking_text}</think>")
                     elif btype == "tool_use":
-                        # Anthropic format — convert to our <tool_call> emulation
                         name = block.get("name", "")
-                        inp = json.dumps(block.get("input", {}))
-                        parts.append(f'<tool_call>{{"name": "{name}", "arguments": {inp}}}</tool_call>')
+                        parts.append(
+                            _format_tool_call_for_prompt(name, block.get("input", {}))
+                        )
             elif isinstance(content, str) and content.strip():
                 parts.append(content)
             # OpenAI format: tool_calls array on the message
@@ -745,7 +1065,7 @@ def build_prompt_from_messages(messages: List[dict]) -> Tuple[str, Optional[str]
                     fn = tc.get("function", {})
                     name = fn.get("name", "")
                     args = fn.get("arguments", "")
-                    parts.append(f'<tool_call>{{"name": "{name}", "arguments": {args}}}</tool_call>')
+                    parts.append(_format_tool_call_for_prompt(name, args))
             if parts:
                 turns.append({"role": "assistant", "content": "\n".join(parts)})
             continue
@@ -775,17 +1095,22 @@ def build_prompt_from_messages(messages: List[dict]) -> Tuple[str, Optional[str]
                     tid = block.get("tool_use_id") or block.get("tool_call_id", "")
                     c = block.get("content", "")
                     if isinstance(c, list):
-                        c = " ".join(b.get("text", "") for b in c if b.get("type") == "text")
-                    turns.append({"role": "tool_result", "content": f"[Tool result ({tid})]: {c}"})
+                        c = extract_text_content(c)
+                    turns.append(
+                        {
+                            "role": "tool_result",
+                            "content": _format_tool_result_turn_content(
+                                tid,
+                                str(c),
+                                tool_result_char_limit=tool_result_char_limit,
+                                tool_result_word_limit=tool_result_word_limit,
+                            ),
+                        }
+                    )
             if text_blocks:
                 turns.append({"role": "user", "content": "\n".join(text_blocks)})
         elif isinstance(content, str) and content.strip():
             turns.append({"role": "user", "content": content})
-
-    # Build the final prompt from turns, trimming to Sider's total prompt budget.
-    # Budget: Sider allows ~45 000 chars total (system + prompt).  Reserve 6 000
-    # for system text, leaving ~39 000 for conversation turns.
-    _PROMPT_BUDGET = 39_000
 
     def _turns_to_str(turn_list: List[dict]) -> str:
         if len(turn_list) == 1 and turn_list[0]["role"] == "user":
@@ -811,7 +1136,7 @@ def build_prompt_from_messages(messages: List[dict]) -> Tuple[str, Optional[str]
         None,
     )
 
-    while len(turns) > 1 and len(_turns_to_str(turns)) > _PROMPT_BUDGET:
+    while len(turns) > 1 and len(_turns_to_str(turns)) > prompt_budget:
         drop_index: Optional[int] = None
         for index, turn in enumerate(turns):
             if turn is latest_turn or turn is latest_user_turn:
@@ -828,15 +1153,15 @@ def build_prompt_from_messages(messages: List[dict]) -> Tuple[str, Optional[str]
             "prompt budget (%d chars).",
             dropped["role"],
             len(dropped["content"]),
-            _PROMPT_BUDGET,
+            prompt_budget,
         )
 
     if latest_user_turn is not None:
         while (
-            len(_turns_to_str(turns)) > _PROMPT_BUDGET
+            len(_turns_to_str(turns)) > prompt_budget
             and len(latest_user_turn["content"]) > 512
         ):
-            overage = len(_turns_to_str(turns)) - _PROMPT_BUDGET
+            overage = len(_turns_to_str(turns)) - prompt_budget
             new_max = max(len(latest_user_turn["content"]) - overage - 64, 512)
             original_len = len(latest_user_turn["content"])
             latest_user_turn["content"] = _truncate_text_keep_edges(
@@ -850,8 +1175,8 @@ def build_prompt_from_messages(messages: List[dict]) -> Tuple[str, Optional[str]
             )
 
     if latest_turn is not None:
-        while len(_turns_to_str(turns)) > _PROMPT_BUDGET and len(latest_turn["content"]) > 512:
-            overage = len(_turns_to_str(turns)) - _PROMPT_BUDGET
+        while len(_turns_to_str(turns)) > prompt_budget and len(latest_turn["content"]) > 512:
+            overage = len(_turns_to_str(turns)) - prompt_budget
             new_max = max(len(latest_turn["content"]) - overage - 64, 512)
             truncate_latest_turn = (
                 _truncate_text_keep_edges
@@ -866,10 +1191,10 @@ def build_prompt_from_messages(messages: List[dict]) -> Tuple[str, Optional[str]
         continuation_cue = (
             "Human: Continue the assistant response using the tool result above."
         )
-        if len(prompt) + len(continuation_cue) + 2 > _PROMPT_BUDGET:
+        if len(prompt) + len(continuation_cue) + 2 > prompt_budget:
             prompt = _truncate_text_keep_end(
                 prompt,
-                max(_PROMPT_BUDGET - len(continuation_cue) - 2, 512),
+                max(prompt_budget - len(continuation_cue) - 2, 512),
             )
         prompt = f"{prompt}\n\n{continuation_cue}"
 
@@ -950,11 +1275,14 @@ class SiderChatConfig(BaseConfig):
         optional_params: dict,
     ) -> dict:
         """Convert OpenAI-format input to Sider API payload (new /api/chat/v1/completions format)."""
-        prompt, system_text = build_prompt_from_messages(
-            [dict(m) for m in messages]
-        )
-
         sider_model = model_to_sider(model)
+        context_limits = _get_sider_context_limits(sider_model)
+        prompt, system_text = build_prompt_from_messages(
+            [dict(m) for m in messages],
+            prompt_budget=context_limits["prompt_budget"],
+            tool_result_char_limit=context_limits["tool_result_char_limit"],
+            tool_result_word_limit=context_limits["tool_result_word_limit"],
+        )
 
         # Build Sider tools.auto from OpenAI tool definitions
         sider_tools = self._convert_tools(optional_params.get("tools"))
@@ -966,19 +1294,14 @@ class SiderChatConfig(BaseConfig):
             optional_params.get("thinking_level")
             or optional_params.get("thinkingLevel")
         )
+        reasoning_effort = optional_params.get("reasoning_effort")
         thinking_requested = (
             (isinstance(thinking_param, dict) and thinking_param.get("type") in ("enabled", "adaptive"))
             or bool(raw_level)
+            or _is_reasoning_effort_enabled(reasoning_effort)
         )
 
-        # Sider's public think_mode currently returns empty assistant text for
-        # Anthropic/OpenAI-compatible requests. Ignore the external thinking
-        # flags so agent clients keep receiving usable responses.
-        want_thinking = False
-        if thinking_requested:
-            verbose_logger.warning(
-                "Sider: ignoring requested thinking mode because provider think_mode returns empty responses for compatible clients."
-            )
+        want_thinking = thinking_requested
 
         # When the caller passes OpenAI tools, inject their definitions into the system
         # prompt so the model knows how to call them using our <tool_call> emulation format.
@@ -987,22 +1310,21 @@ class SiderChatConfig(BaseConfig):
         # the streaming handler can post-process missing required arguments.
         self._last_openai_tools = openai_tools or []
         _store_tools_for_thread(openai_tools)
-        # Compute tool instructions first — never truncate them; cutting tool XML
-        # mid-definition causes "Invalid tool parameters" in the caller.
-        # Total char budget: leave ~1 K margin below Sider's 45 K limit.
-        _TOTAL_CHAR_LIMIT = 44_000
-
         tool_instructions = ""
         if openai_tools:
             tool_instructions = format_tools_for_system_prompt(openai_tools)
 
         # Budget priority: tool_instructions (kept whole) > user system_text (capped)
         # > conversation prompt (trimmed from front — oldest turns dropped first).
-        MAX_SYSTEM_TEXT = 3_000
-
         # Trim user's own system prompt (never trim tool instructions).
-        if system_text and len(system_text) > MAX_SYSTEM_TEXT:
-            system_text = system_text[:MAX_SYSTEM_TEXT] + "\n\n[...]"
+        if system_text:
+            system_text = _enforce_sider_text_limits(
+                system_text,
+                max_chars=context_limits["max_system_chars"],
+                max_words=context_limits["max_system_words"],
+                preserve_edges=True,
+                label="system prompt",
+            )
 
         # Assemble: tool instructions first, then user system prompt.
         system_parts = [p for p in [tool_instructions, system_text] if p]
@@ -1013,7 +1335,9 @@ class SiderChatConfig(BaseConfig):
         # squeezed out by large tool instructions.
         join_overhead = 2 if combined_system and prompt else 0
         max_prompt_len = max(
-            _TOTAL_CHAR_LIMIT - len(combined_system) - join_overhead,
+            context_limits["total_prompt_char_limit"]
+            - len(combined_system)
+            - join_overhead,
             512,
         )
         if prompt and len(prompt) > max_prompt_len:
@@ -1026,12 +1350,13 @@ class SiderChatConfig(BaseConfig):
         else:
             optimized_prompt = prompt
 
-        # Hard safety cap — prevents Sider 603 "Too many words" if any estimate was off.
-        if len(optimized_prompt) > _TOTAL_CHAR_LIMIT:
-            optimized_prompt = _truncate_text_keep_edges(
-                optimized_prompt,
-                _TOTAL_CHAR_LIMIT,
-            )
+        optimized_prompt = _enforce_sider_text_limits(
+            optimized_prompt,
+            max_chars=context_limits["total_prompt_char_limit"],
+            max_words=context_limits["total_prompt_word_limit"],
+            preserve_edges=True,
+            label="request prompt",
+        )
 
         # Anthropic tool loops arrive in two shapes by the time they reach this
         # provider: either a raw user message containing tool_result blocks or
@@ -1077,12 +1402,13 @@ class SiderChatConfig(BaseConfig):
                 f"{last_user_text}"
             )
 
-        max_user_input_chars = 8_000
-        if len(last_user_text) > max_user_input_chars:
-            last_user_text = _truncate_text_keep_edges(
-                last_user_text,
-                max_user_input_chars,
-            )
+        last_user_text = _enforce_sider_text_limits(
+            last_user_text,
+            max_chars=context_limits["user_input_char_limit"],
+            max_words=context_limits["user_input_word_limit"],
+            preserve_edges=True,
+            label="user_input_text",
+        )
 
         payload: Dict[str, Any] = {
             "cid": optional_params.get("extra_body", {}).get("cid", ""),
