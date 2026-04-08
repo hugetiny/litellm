@@ -298,6 +298,7 @@ LLM_CONFIG_NAMES = (
     "WandbConfig",
     "GigaChatConfig",
     "GigaChatEmbeddingConfig",
+    "SiderChatConfig",
     "DashScopeChatConfig",
     "MoonshotChatConfig",
     "DockerModelRunnerChatConfig",
@@ -1117,6 +1118,7 @@ _LLM_CONFIGS_IMPORT_MAP = {
     "NebiusConfig": (".llms.nebius.chat.transformation", "NebiusConfig"),
     "WandbConfig": (".llms.wandb.chat.transformation", "WandbConfig"),
     "GigaChatConfig": (".llms.gigachat.chat.transformation", "GigaChatConfig"),
+    "SiderChatConfig": (".llms.sider.chat.transformation", "SiderChatConfig"),
     "GigaChatEmbeddingConfig": (
         ".llms.gigachat.embedding.transformation",
         "GigaChatEmbeddingConfig",

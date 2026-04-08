@@ -58,16 +58,105 @@ def test_tool_call_delta_is_emitted_as_responses_events():
     evt1 = iterator._transform_chat_completion_chunk_to_response_api_chunk(chunk)
     assert evt1 is not None
     assert evt1.type == ResponsesAPIStreamEvents.OUTPUT_ITEM_ADDED
-    assert evt1.output_index == 1
+    assert evt1.output_index == 0
+    assert iterator._cached_item_id is None
+
+    empty_chunk = ModelResponseStream(
+        id="chunk-1",
+        created=123,
+        model="test-model",
+        object="chat.completion.chunk",
+        choices=[
+            StreamingChoices(
+                finish_reason=None,
+                index=0,
+                delta=Delta(role="assistant", content=""),
+            )
+        ],
+    )
 
     # The arguments are now chunked, so we get the first delta chunk
-    evt2 = iterator._transform_chat_completion_chunk_to_response_api_chunk(chunk)
+    evt2 = iterator._transform_chat_completion_chunk_to_response_api_chunk(empty_chunk)
     assert evt2 is not None
     assert evt2.type == ResponsesAPIStreamEvents.FUNCTION_CALL_ARGUMENTS_DELTA
     assert evt2.item_id == "call_1"
-    assert evt2.output_index == 1
+    assert evt2.output_index == 0
     # The delta will be a chunk of the arguments, not the full arguments
     assert len(evt2.delta) <= 10  # Chunks are max 10 characters
+
+    stop_chunk = ModelResponseStream(
+        id="chunk-2",
+        created=123,
+        model="test-model",
+        object="chat.completion.chunk",
+        choices=[
+            StreamingChoices(
+                finish_reason="tool_calls",
+                index=0,
+                delta=Delta(role="assistant", content=""),
+            )
+        ],
+    )
+    iterator._transform_chat_completion_chunk_to_response_api_chunk(stop_chunk)
+    assert iterator._cached_item_id is None
+
+
+def test_text_and_tool_call_chunk_keeps_message_and_tool_events():
+    iterator = LiteLLMCompletionStreamingIterator(
+        model="test-model",
+        litellm_custom_stream_wrapper=AsyncMock(),
+        request_input="Test input",
+        responses_api_request={},
+    )
+
+    chunk = ModelResponseStream(
+        id="chunk-mixed-1",
+        created=123,
+        model="test-model",
+        object="chat.completion.chunk",
+        choices=[
+            StreamingChoices(
+                finish_reason=None,
+                index=0,
+                delta=Delta(
+                    role="assistant",
+                    content="Let me check that.",
+                    tool_calls=[
+                        {
+                            "id": "call_mixed_1",
+                            "type": "function",
+                            "function": {
+                                "name": "Read",
+                                "arguments": '{"filePath":"config.yaml"}',
+                            },
+                        }
+                    ],
+                ),
+            )
+        ],
+    )
+
+    iterator._ensure_output_item_for_chunk(chunk)
+
+    assert len(iterator._pending_response_events) == 2
+    assert iterator._pending_response_events[0].type == ResponsesAPIStreamEvents.OUTPUT_ITEM_ADDED
+    assert iterator._pending_response_events[0].output_index == 0
+    assert iterator._pending_response_events[1].type == ResponsesAPIStreamEvents.CONTENT_PART_ADDED
+
+    iterator._pending_response_events.clear()
+
+    evt = iterator._transform_chat_completion_chunk_to_response_api_chunk(chunk)
+    assert evt is not None
+    assert evt.type == ResponsesAPIStreamEvents.OUTPUT_TEXT_DELTA
+    assert evt.output_index == 0
+    assert evt.delta == "Let me check that."
+    assert iterator._cached_item_id is not None
+
+    assert len(iterator._pending_tool_events) >= 2
+    assert iterator._pending_tool_events[0].type == ResponsesAPIStreamEvents.OUTPUT_ITEM_ADDED
+    assert iterator._pending_tool_events[0].output_index == 1
+    assert iterator._pending_tool_events[1].type == ResponsesAPIStreamEvents.FUNCTION_CALL_ARGUMENTS_DELTA
+    assert iterator._pending_tool_events[1].output_index == 1
 
 
 def test_tool_calls_present_only_in_final_response_are_emitted_before_completed():
@@ -109,7 +198,7 @@ def test_tool_calls_present_only_in_final_response_are_emitted_before_completed(
     # First common_done_event_logic call should yield tool events, not response.completed.
     evt1 = iterator.common_done_event_logic(sync_mode=True)
     assert evt1.type == ResponsesAPIStreamEvents.OUTPUT_ITEM_ADDED
-    assert evt1.output_index == 1
+    assert evt1.output_index == 0
 
     # Now delta events are emitted (arguments split into chunks)
     # Collect all delta events
@@ -130,12 +219,16 @@ def test_tool_calls_present_only_in_final_response_are_emitted_before_completed(
     # The last event should be FUNCTION_CALL_ARGUMENTS_DONE
     assert evt.type == ResponsesAPIStreamEvents.FUNCTION_CALL_ARGUMENTS_DONE
     assert evt.item_id == "call_2"
-    assert evt.output_index == 1
+    assert evt.output_index == 0
     assert evt.arguments == '{"y":2}'
 
     evt_final = iterator.common_done_event_logic(sync_mode=True)
     assert evt_final.type == ResponsesAPIStreamEvents.OUTPUT_ITEM_DONE
-    assert evt_final.output_index == 1
+    assert evt_final.output_index == 0
+
+    evt_completed = iterator.common_done_event_logic(sync_mode=True)
+    assert evt_completed.type == ResponsesAPIStreamEvents.RESPONSE_COMPLETED
+    assert iterator.finished is True
 
 
 def test_tool_call_arguments_are_chunked_to_match_openai_behavior():
@@ -185,7 +278,7 @@ def test_tool_call_arguments_are_chunked_to_match_openai_behavior():
     # First event should be OUTPUT_ITEM_ADDED
     assert evt is not None
     assert evt.type == ResponsesAPIStreamEvents.OUTPUT_ITEM_ADDED
-    assert evt.output_index == 1
+    assert evt.output_index == 0
     assert hasattr(evt, '__dict__') and 'sequence_number' in evt.__dict__
     
     # Collect all remaining delta events from the pending queue by creating empty chunks
@@ -217,7 +310,7 @@ def test_tool_call_arguments_are_chunked_to_match_openai_behavior():
     for evt in delta_events:
         assert len(evt.delta) <= 10
         assert evt.item_id == "call_test"
-        assert evt.output_index == 1
+        assert evt.output_index == 0
         assert hasattr(evt, '__dict__') and 'sequence_number' in evt.__dict__
     
     # Verify all deltas concatenated equal the original arguments

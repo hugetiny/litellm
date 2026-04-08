@@ -173,7 +173,7 @@ def model_to_sider(model: str) -> str:
     return MODEL_MAP.get(model) or SHORT_MODEL_MAP.get(model) or model
 
 
-def extract_text_content(content: Union[str, list]) -> str:
+def extract_text_content(content: Any) -> str:
     """Extract plain text from message content."""
     if isinstance(content, str):
         return content
@@ -193,6 +193,70 @@ def extract_text_content(content: Union[str, list]) -> str:
                             parts.append(tb.get("text", ""))
         return "\n".join(parts)
     return str(content)
+
+
+def extract_latest_text_block_content(content: Any) -> str:
+    """Extract the most recent text block from mixed content, falling back to tool results."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        latest_text = ""
+        tool_result_parts: List[str] = []
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+
+            btype = block.get("type", "")
+            if btype == "text":
+                text = block.get("text", "")
+                if text:
+                    latest_text = text
+            elif btype == "tool_result":
+                result_text = block.get("content", "")
+                if isinstance(result_text, str):
+                    tool_result_parts.append(result_text)
+                elif isinstance(result_text, list):
+                    for tb in result_text:
+                        if tb.get("type") == "text":
+                            tool_result_parts.append(tb.get("text", ""))
+
+        if latest_text:
+            return latest_text
+        return "\n".join(tool_result_parts)
+    return str(content)
+
+
+def _load_json_lenient(value: str) -> Any:
+    """Parse a JSON value while tolerating harmless trailing characters."""
+    decoder = json.JSONDecoder()
+    parsed, _ = decoder.raw_decode(value.strip())
+    return parsed
+
+
+def _truncate_text_keep_end(text: str, max_chars: int) -> str:
+    """Truncate text while preserving the most recent content."""
+    if max_chars <= 0 or len(text) <= max_chars:
+        return text
+
+    marker = "[...] "
+    if max_chars <= len(marker):
+        return text[-max_chars:]
+    return marker + text[-(max_chars - len(marker)) :]
+
+
+def _truncate_text_keep_edges(text: str, max_chars: int) -> str:
+    """Truncate text while preserving both the start and end of the content."""
+    if max_chars <= 0 or len(text) <= max_chars:
+        return text
+
+    marker = "\n[...]\n"
+    if max_chars <= len(marker) + 2:
+        return _truncate_text_keep_end(text, max_chars)
+
+    remaining_chars = max_chars - len(marker)
+    prefix_chars = remaining_chars // 2
+    suffix_chars = remaining_chars - prefix_chars
+    return text[:prefix_chars] + marker + text[-suffix_chars:]
 
 
 def _make_example_value(schema: dict) -> Any:
@@ -252,6 +316,63 @@ def _make_schema_default(ptype: str) -> Any:
     return ""
 
 
+def _summarize_schema_signature(schema: dict, max_fields: int = 6) -> str:
+    """Summarize the top-level schema fields into a compact signature string."""
+    props = schema.get("properties", {})
+    if not props:
+        return ""
+
+    required_set = set(schema.get("required", []))
+    parts: List[str] = []
+    for index, (name, info) in enumerate(props.items()):
+        if index >= max_fields:
+            parts.append("...")
+            break
+        ptype = info.get("type", "string")
+        marker = "*" if name in required_set else "?"
+        parts.append(f"{name}{marker}:{ptype}")
+    return ", ".join(parts)
+
+
+def _format_tools_for_system_prompt_compact(tools: List[dict]) -> str:
+    """Build a compact tool instruction block for large or verbose tool sets."""
+    lines = [
+        "You can call tools by outputting exactly one XML block:",
+        "  <tool_call>",
+        '  {"name": "tool_name", "arguments": { ... }}',
+        "  </tool_call>",
+        "",
+        "Rules:",
+        "1. Output only the <tool_call> block when using a tool.",
+        "2. Use the exact tool name.",
+        "3. Provide required top-level arguments marked with *.",
+        "4. Use valid JSON for arguments.",
+        "5. Call one tool at a time and wait for the result.",
+        "",
+        "Available tools:",
+    ]
+
+    for tool in tools:
+        normalized = _normalize_tool(tool)
+        name = normalized["name"]
+        if not name:
+            continue
+
+        description = " ".join(normalized["description"].split())
+        if len(description) > 140:
+            description = description[:137] + "..."
+
+        signature = _summarize_schema_signature(normalized["parameters"])
+        summary = f"- {name}"
+        if signature:
+            summary += f"({signature})"
+        if description:
+            summary += f": {description}"
+        lines.append(summary)
+
+    return "\n".join(lines)
+
+
 def _coerce_value_to_schema(value: Any, schema: dict, field_name: str = "", parent_args: Optional[dict] = None) -> Any:
     """Recursively coerce *value* so it satisfies *schema*.
 
@@ -309,19 +430,30 @@ def _coerce_value_to_schema(value: Any, schema: dict, field_name: str = "", pare
             else:
                 result[k] = v  # preserve unknown keys
 
-        # Fill missing required and string-typed fields with sensible defaults
+        # Fill missing required and string-typed fields with sensible defaults.
+        # Non-required STRING fields without enum are added for opencode compatibility
+        # (Zod marks them required even when not listed in required[]).
+        # Fields with enum constraints must use an enum value — never "".
         for field, pinfo in props.items():
             if field in result:
                 continue
             ptype = pinfo.get("type", "string")
+            enum_vals = pinfo.get("enum")
             is_required = field in required_set
-            if not is_required and ptype != "string":
-                continue
+            # Skip non-required non-string fields entirely.
+            # Also skip non-required string fields that have an enum constraint
+            # — omitting them is preferable to injecting an invalid value.
+            if not is_required:
+                if ptype != "string" or enum_vals:
+                    continue
             # Prefer a descriptive default for well-known fields
             if field == "description" and "command" in result:
                 default: Any = f"Run: {result['command']}"
             elif field == "description" and parent_args and "command" in parent_args:
                 default = f"Run: {parent_args['command']}"
+            elif ptype == "string" and enum_vals:
+                # Use first valid enum value instead of empty string
+                default = enum_vals[0]
             else:
                 default = _make_schema_default(ptype)
             result[field] = default
@@ -345,6 +477,17 @@ def format_tools_for_system_prompt(tools: List[dict]) -> str:
     Supports both OpenAI ({type:function, function:{...}}) and
     Anthropic ({name:..., input_schema:{...}}) tool formats.
     """
+    estimated_chars = 0
+    for tool in tools:
+        normalized = _normalize_tool(tool)
+        estimated_chars += len(normalized["description"])
+        estimated_chars += len(
+            json.dumps(normalized["parameters"], ensure_ascii=False)
+        )
+
+    if len(tools) > 6 or estimated_chars > 6_000:
+        return _format_tools_for_system_prompt_compact(tools)
+
     lines = [
         "You have access to the following tools.",
         "",
@@ -451,7 +594,7 @@ def fill_missing_required_args(
         name = func_info.get("name", "")
         raw_args = func_info.get("arguments", "{}")
         try:
-            args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+            args = _load_json_lenient(raw_args) if isinstance(raw_args, str) else raw_args
         except json.JSONDecodeError:
             result.append(tc)
             continue
@@ -497,7 +640,7 @@ def parse_tool_calls_from_text(text: str) -> Tuple[str, List[dict]]:
         if before:
             clean_parts.append(before)
         try:
-            call_json = json.loads(match.group(1).strip())
+            call_json = _load_json_lenient(match.group(1))
             name = call_json.get("name", "")
             args = call_json.get("arguments", {})
             tool_calls.append(
@@ -520,6 +663,13 @@ def parse_tool_calls_from_text(text: str) -> Tuple[str, List[dict]]:
         clean_parts.append(remaining)
     clean_text = "\n".join(clean_parts).strip()
     return clean_text, tool_calls
+
+
+def _split_tool_argument_chunks(arguments: str, chunk_size: int = 256) -> List[str]:
+    """Split tool-call JSON into deltas for Anthropic-compatible streaming."""
+    if not arguments:
+        return []
+    return [arguments[i : i + chunk_size] for i in range(0, len(arguments), chunk_size)]
 
 
 def build_prompt_from_messages(messages: List[dict]) -> Tuple[str, Optional[str]]:
@@ -652,12 +802,27 @@ def build_prompt_from_messages(messages: List[dict]) -> Tuple[str, Optional[str]
                 parts_list.append(f"Tool: {c}")
         return "\n\n".join(parts_list)
 
-    # Trim old middle turns until the prompt fits in the budget.
-    # Always keep the last user turn (index -1 if user, else trailing context).
-    # Drop turns from the front (oldest) until we fit, but never drop the very
-    # last turn (the current user request) or leave zero turns.
+    # Trim old turns while preserving the latest user intent and latest turn.
+    # If we drop the current user request, Sider responds with generic
+    # "message got cut off" / "message came through empty" replies.
+    latest_turn = turns[-1] if turns else None
+    latest_user_turn = next(
+        (turn for turn in reversed(turns) if turn["role"] == "user"),
+        None,
+    )
+
     while len(turns) > 1 and len(_turns_to_str(turns)) > _PROMPT_BUDGET:
-        dropped = turns.pop(0)
+        drop_index: Optional[int] = None
+        for index, turn in enumerate(turns):
+            if turn is latest_turn or turn is latest_user_turn:
+                continue
+            drop_index = index
+            break
+
+        if drop_index is None:
+            break
+
+        dropped = turns.pop(drop_index)
         verbose_logger.warning(
             "Sider: dropped old conversation turn (role=%s, %d chars) to fit "
             "prompt budget (%d chars).",
@@ -666,7 +831,47 @@ def build_prompt_from_messages(messages: List[dict]) -> Tuple[str, Optional[str]
             _PROMPT_BUDGET,
         )
 
+    if latest_user_turn is not None:
+        while (
+            len(_turns_to_str(turns)) > _PROMPT_BUDGET
+            and len(latest_user_turn["content"]) > 512
+        ):
+            overage = len(_turns_to_str(turns)) - _PROMPT_BUDGET
+            new_max = max(len(latest_user_turn["content"]) - overage - 64, 512)
+            original_len = len(latest_user_turn["content"])
+            latest_user_turn["content"] = _truncate_text_keep_edges(
+                latest_user_turn["content"],
+                new_max,
+            )
+            verbose_logger.warning(
+                "Sider: truncated latest user turn from %d to %d chars to fit prompt budget.",
+                original_len,
+                len(latest_user_turn["content"]),
+            )
+
+    if latest_turn is not None:
+        while len(_turns_to_str(turns)) > _PROMPT_BUDGET and len(latest_turn["content"]) > 512:
+            overage = len(_turns_to_str(turns)) - _PROMPT_BUDGET
+            new_max = max(len(latest_turn["content"]) - overage - 64, 512)
+            truncate_latest_turn = (
+                _truncate_text_keep_edges
+                if latest_turn["role"] == "user"
+                else _truncate_text_keep_end
+            )
+            latest_turn["content"] = truncate_latest_turn(latest_turn["content"], new_max)
+
     prompt = _turns_to_str(turns)
+
+    if latest_turn is not None and latest_turn["role"] == "tool_result":
+        continuation_cue = (
+            "Human: Continue the assistant response using the tool result above."
+        )
+        if len(prompt) + len(continuation_cue) + 2 > _PROMPT_BUDGET:
+            prompt = _truncate_text_keep_end(
+                prompt,
+                max(_PROMPT_BUDGET - len(continuation_cue) - 2, 512),
+            )
+        prompt = f"{prompt}\n\n{continuation_cue}"
 
     system = "\n".join(system_parts) if system_parts else None
     return prompt, system
@@ -761,10 +966,19 @@ class SiderChatConfig(BaseConfig):
             optional_params.get("thinking_level")
             or optional_params.get("thinkingLevel")
         )
-        want_thinking = (
+        thinking_requested = (
             (isinstance(thinking_param, dict) and thinking_param.get("type") in ("enabled", "adaptive"))
             or bool(raw_level)
         )
+
+        # Sider's public think_mode currently returns empty assistant text for
+        # Anthropic/OpenAI-compatible requests. Ignore the external thinking
+        # flags so agent clients keep receiving usable responses.
+        want_thinking = False
+        if thinking_requested:
+            verbose_logger.warning(
+                "Sider: ignoring requested thinking mode because provider think_mode returns empty responses for compatible clients."
+            )
 
         # When the caller passes OpenAI tools, inject their definitions into the system
         # prompt so the model knows how to call them using our <tool_call> emulation format.
@@ -773,38 +987,102 @@ class SiderChatConfig(BaseConfig):
         # the streaming handler can post-process missing required arguments.
         self._last_openai_tools = openai_tools or []
         _store_tools_for_thread(openai_tools)
+        # Compute tool instructions first — never truncate them; cutting tool XML
+        # mid-definition causes "Invalid tool parameters" in the caller.
+        # Total char budget: leave ~1 K margin below Sider's 45 K limit.
+        _TOTAL_CHAR_LIMIT = 44_000
+
+        tool_instructions = ""
         if openai_tools:
             tool_instructions = format_tools_for_system_prompt(openai_tools)
-            system_text = (
-                f"{tool_instructions}\n\n{system_text}"
-                if system_text
-                else tool_instructions
-            )
 
-        if system_text:
-            # Allow enough space for tool definitions (up to ~10 tools) plus the
-            # caller's system prompt.  The remaining budget (Sider's char limit)
-            # is reserved for conversation turns and tool results.
-            max_system_len = 6000
-            if len(system_text) > max_system_len:
-                system_text = system_text[:max_system_len] + "\n\n[...]"
-            optimized_prompt = f"{system_text}\n\n{prompt}" if prompt else system_text
+        # Budget priority: tool_instructions (kept whole) > user system_text (capped)
+        # > conversation prompt (trimmed from front — oldest turns dropped first).
+        MAX_SYSTEM_TEXT = 3_000
+
+        # Trim user's own system prompt (never trim tool instructions).
+        if system_text and len(system_text) > MAX_SYSTEM_TEXT:
+            system_text = system_text[:MAX_SYSTEM_TEXT] + "\n\n[...]"
+
+        # Assemble: tool instructions first, then user system prompt.
+        system_parts = [p for p in [tool_instructions, system_text] if p]
+        combined_system = "\n\n".join(system_parts) if system_parts else ""
+
+        # Trim prompt from the front to keep the most recent turns, using the
+        # actual combined-system length so the latest user request is never
+        # squeezed out by large tool instructions.
+        join_overhead = 2 if combined_system and prompt else 0
+        max_prompt_len = max(
+            _TOTAL_CHAR_LIMIT - len(combined_system) - join_overhead,
+            512,
+        )
+        if prompt and len(prompt) > max_prompt_len:
+            prompt = prompt[len(prompt) - max_prompt_len:]
+
+        if combined_system and prompt:
+            optimized_prompt = f"{combined_system}\n\n{prompt}"
+        elif combined_system:
+            optimized_prompt = combined_system
         else:
             optimized_prompt = prompt
 
-        # Extract the last user message for user_input_text field
+        # Hard safety cap — prevents Sider 603 "Too many words" if any estimate was off.
+        if len(optimized_prompt) > _TOTAL_CHAR_LIMIT:
+            optimized_prompt = _truncate_text_keep_edges(
+                optimized_prompt,
+                _TOTAL_CHAR_LIMIT,
+            )
+
+        # Anthropic tool loops arrive in two shapes by the time they reach this
+        # provider: either a raw user message containing tool_result blocks or
+        # an OpenAI-style role="tool" follow-up message after Anthropic/OpenAI
+        # translation. Preserve the latest concrete input/result content instead
+        # of falling back to the full prompt, otherwise Sider may treat the
+        # follow-up as empty.
         last_user_text = ""
+        tool_result_follow_up = False
         for msg in reversed(messages):
             role = msg.get("role", "")
-            content = msg.get("content", "")
-            if role == "user":
-                if isinstance(content, str):
-                    last_user_text = content
-                elif isinstance(content, list):
-                    for part in content:
-                        if isinstance(part, dict) and part.get("type") == "text":
-                            last_user_text += part.get("text", "")
+            if role not in ("user", "tool"):
+                continue
+            extractor = (
+                extract_latest_text_block_content if role == "user" else extract_text_content
+            )
+            last_user_text = extractor(msg.get("content", "")).strip()
+            tool_result_follow_up = role == "tool"
+            break
+
+        if not tool_result_follow_up:
+            for msg in reversed(messages):
+                if msg.get("role", "") != "user":
+                    continue
+                content = msg.get("content", "")
+                if not isinstance(content, list):
+                    break
+                block_types = {
+                    block.get("type", "")
+                    for block in content
+                    if isinstance(block, dict)
+                }
+                if block_types and block_types.issubset({"tool_result"}):
+                    tool_result_follow_up = True
                 break
+
+        if not last_user_text:
+            last_user_text = (prompt or optimized_prompt or "").strip()
+
+        if tool_result_follow_up and last_user_text:
+            last_user_text = (
+                "Continue the assistant response using this tool result:\n"
+                f"{last_user_text}"
+            )
+
+        max_user_input_chars = 8_000
+        if len(last_user_text) > max_user_input_chars:
+            last_user_text = _truncate_text_keep_edges(
+                last_user_text,
+                max_user_input_chars,
+            )
 
         payload: Dict[str, Any] = {
             "cid": optional_params.get("extra_body", {}).get("cid", ""),
@@ -870,6 +1148,8 @@ class SiderChatConfig(BaseConfig):
     ) -> dict:
         """Build and return Sider request headers."""
         resolved_key = api_key or self._get_api_key()
+        if resolved_key.startswith("Bearer "):
+            resolved_key = resolved_key[7:]
         return build_sider_headers(resolved_key)
 
     def get_complete_url(
@@ -1085,7 +1365,7 @@ class SiderChatConfig(BaseConfig):
         completion_tokens = estimate_tokens(content_text)
         model_response.choices[0].finish_reason = finish_reason
         model_response.model = model
-        model_response.usage = Usage(
+        model_response.usage = Usage(  # type: ignore[attr-defined]
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             total_tokens=prompt_tokens + completion_tokens,
@@ -1094,7 +1374,7 @@ class SiderChatConfig(BaseConfig):
 
     def _parse_sider_event(self, raw_data: dict) -> dict:
         """Parse a single Sider streaming data object."""
-        result = {"event_type": "", "text": "", "error_msg": ""}
+        result: Dict[str, Any] = {"event_type": "", "text": "", "error_msg": ""}
         data = raw_data.get("data", {})
         if not data or not isinstance(data, dict):
             # data["data"] is null — check for error via msg or non-zero code
@@ -1258,28 +1538,61 @@ class SiderStreamingHandler(BaseModelResponseIterator):
                         tool_use=None,
                     )
                 )
-            # Emit one chunk per tool call; the last one carries finish_reason
+            # Emit OpenAI-style tool-call deltas so Anthropic pass-through can
+            # convert them into content_block_start + input_json_delta events.
             for i, tc in enumerate(tool_calls):
-                is_last = i == len(tool_calls) - 1
                 tool_use_chunk: ChatCompletionToolCallChunk = {
                     "id": tc["id"],
                     "type": "function",
                     "function": ChatCompletionToolCallFunctionChunk(
                         name=tc["function"]["name"],
-                        arguments=tc["function"]["arguments"],
+                        arguments="",
                     ),
                     "index": i,
                 }
                 content_chunks.append(
                     GenericStreamingChunk(
                         text="",
-                        is_finished=is_last,
-                        finish_reason="tool_calls" if is_last else "",
+                        is_finished=False,
+                        finish_reason="",
                         usage=None,
                         index=0,
                         tool_use=tool_use_chunk,
                     )
                 )
+
+                for arguments_delta in _split_tool_argument_chunks(
+                    tc["function"]["arguments"]
+                ):
+                    content_chunks.append(
+                        GenericStreamingChunk(
+                            text="",
+                            is_finished=False,
+                            finish_reason="",
+                            usage=None,
+                            index=0,
+                            tool_use={
+                                "id": None,
+                                "type": "function",
+                                "function": ChatCompletionToolCallFunctionChunk(
+                                    name=None,
+                                    arguments=arguments_delta,
+                                ),
+                                "index": i,
+                            },
+                        )
+                    )
+
+            content_chunks.append(
+                GenericStreamingChunk(
+                    text="",
+                    is_finished=True,
+                    finish_reason="tool_calls",
+                    usage=None,
+                    index=0,
+                    tool_use=None,
+                )
+            )
         else:
             # No tool calls — emit full text and signal end
             content_chunks.append(
@@ -1342,21 +1655,14 @@ class SiderStreamingHandler(BaseModelResponseIterator):
             parsed = self._config._parse_sider_event(parsed_dict)
 
             if self._has_tools:
-                # Buffered path: accumulate everything, emit heartbeats
+                # Buffered path: accumulate everything and emit only finalized chunks.
                 if parsed["event_type"] == "thinking":
                     self._accumulated_thinking += parsed.get("thinking_text", "")
                 elif parsed["event_type"] == "text":
                     self._accumulated_text += parsed["text"]
                 elif parsed["event_type"] == "error":
                     self._accumulated_text += f"\n[Error: {parsed['error_msg']}]"
-                return GenericStreamingChunk(
-                    text="",
-                    is_finished=False,
-                    finish_reason="",
-                    usage=None,
-                    index=0,
-                    tool_use=None,
-                )
+                continue
 
             # No-tools path: stream incrementally
             if parsed["event_type"] == "thinking":
@@ -1439,21 +1745,14 @@ class SiderStreamingHandler(BaseModelResponseIterator):
             parsed = self._config._parse_sider_event(parsed_dict)
 
             if self._has_tools:
-                # Buffered path: accumulate everything, emit heartbeats
+                # Buffered path: accumulate everything and emit only finalized chunks.
                 if parsed["event_type"] == "thinking":
                     self._accumulated_thinking += parsed.get("thinking_text", "")
                 elif parsed["event_type"] == "text":
                     self._accumulated_text += parsed["text"]
                 elif parsed["event_type"] == "error":
                     self._accumulated_text += f"\n[Error: {parsed['error_msg']}]"
-                return GenericStreamingChunk(
-                    text="",
-                    is_finished=False,
-                    finish_reason="",
-                    usage=None,
-                    index=0,
-                    tool_use=None,
-                )
+                continue
 
             # No-tools path: stream incrementally
             if parsed["event_type"] == "thinking":

@@ -224,6 +224,7 @@ api_key: Optional[str] = None
 openai_key: Optional[str] = None
 groq_key: Optional[str] = None
 gigachat_key: Optional[str] = None
+sider_key: Optional[str] = None
 databricks_key: Optional[str] = None
 openai_like_key: Optional[str] = None
 azure_key: Optional[str] = None
@@ -599,6 +600,7 @@ aws_polly_models: Set = set()
 gigachat_models: Set = set()
 llamagate_models: Set = set()
 bedrock_mantle_models: Set = set()
+sider_models: Set = set()
 
 
 def is_bedrock_pricing_only_model(key: str) -> bool:
@@ -865,6 +867,8 @@ def add_known_models(model_cost_map: Optional[Dict] = None):
             llamagate_models.add(key)
         elif value.get("litellm_provider") == "bedrock_mantle":
             bedrock_mantle_models.add(key)
+        elif value.get("litellm_provider") == "sider":
+            sider_models.add(key)
 
 
 add_known_models()
@@ -1079,6 +1083,7 @@ models_by_provider: dict = {
     "gigachat": gigachat_models,
     "llamagate": llamagate_models,
     "bedrock_mantle": bedrock_mantle_models,
+    "sider": sider_models,
 }
 
 # mapping for those models which have larger equivalents
@@ -1825,6 +1830,7 @@ if TYPE_CHECKING:
     from .llms.gigachat.embedding.transformation import (
         GigaChatEmbeddingConfig as GigaChatEmbeddingConfig,
     )
+    from .llms.sider.chat.transformation import SiderChatConfig as SiderChatConfig
     from .llms.nebius.chat.transformation import NebiusConfig as NebiusConfig
     from .llms.wandb.chat.transformation import WandbConfig as WandbConfig
     from .llms.dashscope.chat.transformation import (

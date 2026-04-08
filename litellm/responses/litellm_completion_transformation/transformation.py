@@ -1650,9 +1650,9 @@ class LiteLLMCompletionResponsesConfig:
 
         responses_api_response: ResponsesAPIResponse = ResponsesAPIResponse(
             id=chat_completion_response.id,
-            created_at=chat_completion_response.created,
+            created_at=int(chat_completion_response.created),
             model=chat_completion_response.model,
-            object=chat_completion_response.object,
+            object="response",
             error=getattr(chat_completion_response, "error", None),
             incomplete_details=getattr(
                 chat_completion_response, "incomplete_details", None
@@ -1929,8 +1929,12 @@ class LiteLLMCompletionResponsesConfig:
             Union[GenericResponseOutputItem, OutputImageGenerationCall]
         ] = []
         for choice in choices:
+            message = getattr(choice, "message", None)
+            if message is None:
+                continue
+
             # Check if message has images (image generation)
-            if hasattr(choice.message, "images") and choice.message.images:
+            if hasattr(message, "images") and message.images:
                 # Extract image generation output
                 image_generation_items = LiteLLMCompletionResponsesConfig._extract_image_generation_output_items(
                     chat_completion_response=chat_completion_response,
@@ -1938,6 +1942,12 @@ class LiteLLMCompletionResponsesConfig:
                 )
                 message_output_items.extend(image_generation_items)
             else:
+                # Tool-only assistant turns use separate function_call output items.
+                # Emitting an empty message item here produces output_text.text=None,
+                # which breaks OpenAI SDK consumers when they aggregate output_text.
+                if message.content is None:
+                    continue
+
                 # Regular message output
                 message_output_items.append(
                     GenericResponseOutputItem(
@@ -1946,10 +1956,10 @@ class LiteLLMCompletionResponsesConfig:
                         status=LiteLLMCompletionResponsesConfig._map_chat_completion_finish_reason_to_responses_status(
                             choice.finish_reason
                         ),
-                        role=choice.message.role,
+                        role=message.role,
                         content=[
                             LiteLLMCompletionResponsesConfig._transform_chat_message_to_response_output_text(
-                                choice.message
+                                message
                             )
                         ],
                     )

@@ -92,9 +92,7 @@ class LiteLLMCompletionStreamingIterator(ResponsesAPIStreamingIterator):
         self._tool_args_by_call_id: dict[str, str] = {}
         self._tool_call_id_by_index: dict[int, str] = {}
         self._ambiguous_tool_call_indexes: set[int] = set()
-        self._next_tool_output_index: int = (
-            1  # output_index=0 reserved for the message item
-        )
+        self._next_tool_output_index: int = 0
         self._final_tool_events_queued: bool = False
         self._sequence_number: int = 0
         self._cached_reasoning_item_id: Optional[str] = None
@@ -724,6 +722,12 @@ class LiteLLMCompletionStreamingIterator(ResponsesAPIStreamingIterator):
     def return_default_done_events(
         self, litellm_complete_object: ModelResponse
     ) -> Optional[BaseLiteLLMOpenAIResponseObject]:
+        # Tool-only or reasoning-only responses never created a message item,
+        # so emitting message completion events would desynchronize the
+        # Responses API snapshot expected by the OpenAI SDK.
+        if self._cached_item_id is None:
+            return None
+
         if self.sent_output_text_done_event is False:
             self.sent_output_text_done_event = True
             return self.create_output_text_done_event(litellm_complete_object)
@@ -783,6 +787,7 @@ class LiteLLMCompletionStreamingIterator(ResponsesAPIStreamingIterator):
             self.litellm_model_response
         )
         if response_completed_event:
+            self.finished = True
             return response_completed_event
         else:
             if sync_mode:
@@ -795,6 +800,13 @@ class LiteLLMCompletionStreamingIterator(ResponsesAPIStreamingIterator):
         if self.sent_output_item_added_event:
             return
         delta = chunk.choices[0].delta
+        has_tool_call_delta = bool(hasattr(delta, "tool_calls") and delta.tool_calls)
+        has_annotation_delta = bool(
+            hasattr(delta, "annotations") and delta.annotations
+        )
+        has_message_delta = bool((getattr(delta, "content", None) or "")) or bool(
+            has_annotation_delta
+        )
 
         self._sequence_number += 1
         self.sent_output_item_added_event = True
@@ -802,6 +814,9 @@ class LiteLLMCompletionStreamingIterator(ResponsesAPIStreamingIterator):
         # Reasoning-first
         if hasattr(delta, "reasoning_content") and delta.reasoning_content:
             self._reasoning_active = True
+            self._next_tool_output_index = max(
+                getattr(self, "_next_tool_output_index", 0), 1
+            )
             if self._cached_reasoning_item_id is None:
                 self._cached_reasoning_item_id = f"rs_{uuid.uuid4()}"
             self._reasoning_item_id = self._cached_reasoning_item_id
@@ -823,13 +838,16 @@ class LiteLLMCompletionStreamingIterator(ResponsesAPIStreamingIterator):
             return
 
         # Tool-first
-        if hasattr(delta, "tool_calls") and delta.tool_calls:
+        if has_tool_call_delta and not has_message_delta:
             # Tool calls already handled via _queue_tool_call_delta_events
             # DO NOT create message item
             return
 
         # Default: message
         self._cached_item_id = self._cached_item_id or f"msg_{uuid.uuid4()}"
+        self._next_tool_output_index = max(
+            getattr(self, "_next_tool_output_index", 0), 1
+        )
         event = OutputItemAddedEvent(
             type=ResponsesAPIStreamEvents.OUTPUT_ITEM_ADDED,
             output_index=0,
@@ -1049,9 +1067,26 @@ class LiteLLMCompletionStreamingIterator(ResponsesAPIStreamingIterator):
         and the ReasoningSummaryTextDeltaEvent, which is used by the responses API to emit reasoning content.
         It also handles emitting annotation.added events when annotations are detected in the chunk.
         """
-        if self._cached_item_id is None and chunk.id:
+        has_tool_call_delta = bool(
+            chunk.choices
+            and hasattr(chunk.choices[0].delta, "tool_calls")
+            and chunk.choices[0].delta.tool_calls
+        )
+        has_annotation_delta = bool(
+            chunk.choices
+            and hasattr(chunk.choices[0].delta, "annotations")
+            and chunk.choices[0].delta.annotations
+        )
+        delta_content = self._get_delta_string_from_streaming_choices(chunk.choices)
+
+        if self._cached_item_id is None and chunk.id and (
+            delta_content or has_annotation_delta
+        ):
             self._cached_item_id = chunk.id
         item_id = self._cached_item_id or chunk.id
+
+        if has_tool_call_delta:
+            self._queue_tool_call_delta_events(chunk.choices[0].delta.tool_calls)
 
         # Check if this chunk has annotations first (before processing text/reasoning)
         # This ensures we detect and queue annotation events from the annotation chunk
@@ -1096,7 +1131,6 @@ class LiteLLMCompletionStreamingIterator(ResponsesAPIStreamingIterator):
             )
 
         # Priority 2: Handle text deltas
-        delta_content = self._get_delta_string_from_streaming_choices(chunk.choices)
         if delta_content:
             self._sequence_number += 1
             text_delta_event = OutputTextDeltaEvent(
@@ -1109,19 +1143,7 @@ class LiteLLMCompletionStreamingIterator(ResponsesAPIStreamingIterator):
             text_delta_event.__dict__["sequence_number"] = self._sequence_number
             return text_delta_event
 
-        # Priority 3: Handle tool call deltas (if any) -> queue events and emit them
-        # For each tool call delta, we emit events one at a time to match OpenAI's streaming behavior
-        if (
-            chunk.choices
-            and hasattr(chunk.choices[0].delta, "tool_calls")
-            and chunk.choices[0].delta.tool_calls
-        ):
-            self._queue_tool_call_delta_events(chunk.choices[0].delta.tool_calls)
-            # Return one pending tool event at a time
-            if self._pending_tool_events:
-                return self._pending_tool_events.pop(0)
-
-        # Priority 4: If we have pending annotation events, emit the next one
+        # Priority 3: If we have pending annotation events, emit the next one
         # This happens when the current chunk has no text/reasoning content
         if (
             hasattr(self, "_pending_annotation_events")
@@ -1130,7 +1152,7 @@ class LiteLLMCompletionStreamingIterator(ResponsesAPIStreamingIterator):
             event = self._pending_annotation_events.pop(0)
             return event
 
-        # Priority 5: If we have pending tool events (from earlier chunk), emit the next one
+        # Priority 4: If we have pending tool events, emit the next one
         if self._pending_tool_events:
             return self._pending_tool_events.pop(0)
 

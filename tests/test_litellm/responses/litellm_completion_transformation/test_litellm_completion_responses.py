@@ -576,6 +576,46 @@ class TestLiteLLMCompletionResponsesConfig:
         assert hasattr(responses_api_response, "_hidden_params")
         assert responses_api_response._hidden_params == {}
 
+    def test_transform_chat_completion_tool_only_response_omits_empty_message(self):
+        """Tool-only responses should not include a message item with output_text.text=None."""
+        chat_completion_response = ModelResponse(
+            id="chatcmpl-tool-only",
+            created=1234567890,
+            model="test-model",
+            object="chat.completion",
+            choices=[
+                Choices(
+                    finish_reason="tool_calls",
+                    index=0,
+                    message=Message(
+                        content=None,
+                        role="assistant",
+                        tool_calls=[
+                            ChatCompletionMessageToolCall(
+                                id="call_test",
+                                type="function",
+                                function=Function(
+                                    name="get_value",
+                                    arguments='{"key": "alpha"}',
+                                ),
+                            )
+                        ],
+                    ),
+                )
+            ],
+        )
+
+        responses_api_response = LiteLLMCompletionResponsesConfig.transform_chat_completion_response_to_responses_api_response(
+            request_input="Call the tool",
+            responses_api_request={},
+            chat_completion_response=chat_completion_response,
+        )
+
+        assert responses_api_response.object == "response"
+        assert len(responses_api_response.output) == 1
+        assert responses_api_response.output[0].type == "function_call"
+        assert responses_api_response.output[0].call_id == "call_test"
+
 
 class TestFunctionCallTransformation:
     """Test cases for function_call input transformation"""
