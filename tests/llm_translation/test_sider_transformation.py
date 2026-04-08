@@ -182,6 +182,31 @@ def test_build_prompt_from_messages_ignores_non_dict_nested_tool_result_blocks()
     assert "Actual list block result" in prompt
 
 
+def test_build_prompt_from_messages_filters_claude_code_transcript_meta_from_assistant_turns():
+    prompt, system = build_prompt_from_messages(
+        [
+            {
+                "role": "assistant",
+                "content": (
+                    "⏺ Entered plan mode\n"
+                    "Claude is now exploring and designing an implementation approach.\n"
+                    "⎿ (No output)\n"
+                    "⎿ Invalid tool parameters\n"
+                    "⏺ Bash(cd apps/web && pnpm build 2>&1 | tail -40)\n"
+                    "Real assistant answer"
+                ),
+            },
+            {"role": "user", "content": "Continue"},
+        ]
+    )
+
+    assert system is None
+    assert "Real assistant answer" in prompt
+    assert "Entered plan mode" not in prompt
+    assert "Invalid tool parameters" not in prompt
+    assert "Bash(cd apps/web" not in prompt
+
+
 def test_convert_openai_input_to_sider_uses_tool_result_for_user_input_text():
     config = SiderChatConfig()
     payload = config.convert_openai_input_to_sider(
@@ -485,6 +510,59 @@ def test_convert_openai_input_to_sider_uses_sanitized_tool_result_text_blocks_fo
     assert user_input_text == (
         "Continue the assistant response using this tool result:\n"
         "Actual list block result"
+    )
+
+
+def test_convert_openai_input_to_sider_replaces_claude_code_transcript_only_tool_result_follow_up():
+    config = SiderChatConfig()
+
+    payload = config.convert_openai_input_to_sider(
+        model="claude-sonnet-4-6-latest",
+        messages=cast(
+            Any,
+            [
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "toolu_local_1",
+                            "type": "function",
+                            "function": {
+                                "name": "Read",
+                                "arguments": '{"file_path": "/tmp/example.txt"}',
+                            },
+                        }
+                    ],
+                },
+                {
+                    "role": "tool",
+                    "tool_call_id": "toolu_local_1",
+                    "content": (
+                        "⏺ Entered plan mode\n"
+                        "Claude is now exploring and designing an implementation approach.\n"
+                        "⎿ (No output)\n"
+                        "⎿ Invalid tool parameters\n"
+                        "⏺ Bash(cd apps/web && pnpm build 2>&1 | tail -40)\n"
+                        "⎿ Cancelled: parallel tool call Bash(cat apps/web/src/lib/api.ts) errored\n"
+                        "Searched for 2 patterns, read 6 files, listed 3 directories (ctrl+o to expand)"
+                    ),
+                },
+            ],
+        ),
+        optional_params={},
+    )
+
+    optimized_prompt = payload["multi_content"][0]["text"]
+    user_input_text = payload["multi_content"][0]["user_input_text"]
+
+    assert "Entered plan mode" not in optimized_prompt
+    assert "Invalid tool parameters" not in optimized_prompt
+    assert "Bash(cd apps/web" not in optimized_prompt
+    assert "Searched for 2 patterns" not in optimized_prompt
+    assert user_input_text == (
+        "Continue the assistant response using this tool result:\n"
+        f"{SIDER_EMPTY_TOOL_RESULT_PLACEHOLDER}"
     )
 
 

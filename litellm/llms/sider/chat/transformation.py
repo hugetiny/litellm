@@ -69,11 +69,27 @@ SIDER_CLAUDE_TOOL_RESULT_WORD_LIMIT = 1_000
 # Sider rejects dense code/log prompts by word count before hitting its raw
 # character ceiling, so enforce a separate non-whitespace token budget.
 _NON_WHITESPACE_TOKEN_PATTERN = re.compile(r"\S+")
+_TRANSCRIPT_MARKER_PREFIX = re.compile(r"^[⏺⎿]\s*")
 _NOISY_TOOL_RESULT_LINE_PATTERNS = (
     re.compile(r"^\(No output\)$", re.IGNORECASE),
-    re.compile(r"^Read \d+ files?(?: \(ctrl\+o to expand\))?$", re.IGNORECASE),
+    re.compile(r"^Entered plan mode$", re.IGNORECASE),
     re.compile(
-        r"^Searched for \d+ patterns?(?:, read \d+ files?)?$",
+        r"^Claude is now exploring and designing an implementation approach\.$",
+        re.IGNORECASE,
+    ),
+    re.compile(r"^Invalid tool parameters$", re.IGNORECASE),
+    re.compile(r"^Cancelled: parallel tool call .+$", re.IGNORECASE),
+    re.compile(r"^Bash\(.+\)$", re.IGNORECASE),
+    re.compile(
+        r"^Read \d+ files?(?:, listed \d+ directories?)?(?: \(ctrl\+o to expand\))?$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^Listed \d+ directories?(?: \(ctrl\+o to expand\))?$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^Searched for \d+ patterns?(?:, read \d+ files?)?(?:, listed \d+ directories?)?(?: \(ctrl\+o to expand\))?$",
         re.IGNORECASE,
     ),
 )
@@ -267,9 +283,30 @@ def extract_latest_text_block_content(content: Any) -> str:
     return str(content)
 
 
+def _normalize_prompt_transcript_line(line: str) -> str:
+    """Collapse UI marker prefixes so transcript summary lines match reliably."""
+    normalized_line = line.strip()
+    while normalized_line:
+        updated_line = _TRANSCRIPT_MARKER_PREFIX.sub("", normalized_line, count=1)
+        if updated_line == normalized_line:
+            break
+        normalized_line = updated_line.strip()
+    return " ".join(normalized_line.split())
+
+
+def _strip_prompt_transcript_noise(text: str) -> str:
+    """Remove CLI transcript scaffolding while preserving meaningful content."""
+    filtered_lines: List[str] = []
+    for raw_line in text.splitlines():
+        if _is_noisy_tool_result_line(raw_line):
+            continue
+        filtered_lines.append(raw_line.rstrip())
+    return "\n".join(filtered_lines).strip()
+
+
 def _is_noisy_tool_result_line(line: str) -> bool:
     """Detect transcript summary lines that add no useful tool context."""
-    normalized_line = " ".join(line.strip().split())
+    normalized_line = _normalize_prompt_transcript_line(line)
     if not normalized_line:
         return False
     return any(
@@ -283,17 +320,18 @@ def _sanitize_tool_result_text_for_prompt(text: str) -> str:
     if not text or not text.strip():
         return SIDER_EMPTY_TOOL_RESULT_PLACEHOLDER
 
-    filtered_lines: List[str] = []
-    for raw_line in text.splitlines():
-        if _is_noisy_tool_result_line(raw_line):
-            continue
-        filtered_lines.append(raw_line.rstrip())
-
-    filtered_text = "\n".join(filtered_lines).strip()
+    filtered_text = _strip_prompt_transcript_noise(text)
     if filtered_text:
         return filtered_text
 
     return SIDER_EMPTY_TOOL_RESULT_PLACEHOLDER
+
+
+def _sanitize_assistant_text_for_prompt(text: str) -> str:
+    """Remove Claude Code UI transcript lines from assistant history turns."""
+    if not text or not text.strip():
+        return ""
+    return _strip_prompt_transcript_noise(text)
 
 
 def _summarize_tool_argument_value(value: Any, *, max_chars: int = 80) -> str:
@@ -1044,8 +1082,12 @@ def build_prompt_from_messages(
                     if not isinstance(block, dict):
                         continue
                     btype = block.get("type", "")
-                    if btype == "text" and block.get("text", "").strip():
-                        parts.append(block["text"])
+                    if btype == "text":
+                        sanitized_text = _sanitize_assistant_text_for_prompt(
+                            block.get("text", "")
+                        )
+                        if sanitized_text:
+                            parts.append(sanitized_text)
                     elif btype in ("thinking", "redacted_thinking"):
                         # Anthropic extended thinking block — include thinking text
                         # in the conversation so the model has context on prior reasoning.
@@ -1057,8 +1099,10 @@ def build_prompt_from_messages(
                         parts.append(
                             _format_tool_call_for_prompt(name, block.get("input", {}))
                         )
-            elif isinstance(content, str) and content.strip():
-                parts.append(content)
+            elif isinstance(content, str):
+                sanitized_text = _sanitize_assistant_text_for_prompt(content)
+                if sanitized_text:
+                    parts.append(sanitized_text)
             # OpenAI format: tool_calls array on the message
             if msg.get("tool_calls"):
                 for tc in msg["tool_calls"]:
